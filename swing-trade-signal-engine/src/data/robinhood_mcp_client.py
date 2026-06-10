@@ -136,7 +136,8 @@ class RobinhoodMCPClient:
 
     async def get_snapshots(self, tickers: Iterable[str]) -> List[MarketSnapshot]:
         """
-        Fetch market data for the tickers from the MCP server and build MarketSnapshots.
+        Fetch market data for the tickers from the MCP server, download historical bars
+        from Yahoo Finance, calculate indicators, and build MarketSnapshots.
         """
         quote_tool = self.get_tool_by_name("get_equity_quotes")
         if not quote_tool:
@@ -157,58 +158,68 @@ class RobinhoodMCPClient:
                 if quote and "symbol" in quote:
                     results_by_symbol[quote["symbol"]] = item
 
+            # Fetch SPY historical data once for relative strength
+            import yfinance as yf
+            from indicators.calculations import calculate_indicators, calculate_relative_strength
+            
+            print("Fetching historical data for SPY...")
+            spy_df = yf.Ticker("SPY").history(period="1y")
+
             snapshots = []
             for ticker in ticker_list:
                 item = results_by_symbol.get(ticker)
-                if item:
-                    snapshot = self._parse_quote_item(ticker, item)
-                    snapshots.append(snapshot)
-                else:
+                if not item:
                     print(f"No quote returned for ticker: {ticker}. Creating mock snapshot.", file=sys.stderr)
                     snapshots.append(self._create_mock_snapshot(ticker))
+                    continue
+
+                # Fetch real-time price from quote
+                quote = item.get("quote", {})
+                last_trade_str = quote.get("last_trade_price")
+                last_non_reg_str = quote.get("last_non_reg_trade_price")
+                time_reg = quote.get("venue_last_trade_time", "")
+                time_non_reg = quote.get("venue_last_non_reg_trade_time", "")
+
+                price = 100.0
+                if last_trade_str and last_non_reg_str:
+                    if time_non_reg > time_reg:
+                        price = float(last_non_reg_str)
+                    else:
+                        price = float(last_trade_str)
+                elif last_trade_str:
+                    price = float(last_trade_str)
+                elif last_non_reg_str:
+                    price = float(last_non_reg_str)
+
+                # Fetch historical data for the ticker
+                print(f"Fetching historical data for {ticker}...")
+                ticker_df = yf.Ticker(ticker).history(period="1y")
+                
+                # Compute indicators using calculations module
+                indicators = calculate_indicators(ticker_df)
+                rel_strength = calculate_relative_strength(ticker_df, spy_df)
+
+                # Build MarketSnapshot using calculated indicators
+                snapshot = MarketSnapshot(
+                    ticker=ticker,
+                    current_price=price,
+                    average_volume=indicators["average_volume"] or 1_000_000,
+                    atr_percent=indicators["atr_percent"] or 4.5,
+                    sma_20=indicators["sma_20"],
+                    sma_50=indicators["sma_50"],
+                    sma_200=indicators["sma_200"],
+                    rsi=indicators["rsi"],
+                    relative_strength_vs_spy=rel_strength,
+                    latest_volume=int(ticker_df["Volume"].iloc[-1]) if len(ticker_df) > 0 else 1_000_000,
+                    catalyst_note="Calculated using real-time Robinhood quotes and Yahoo Finance historical data."
+                )
+                snapshots.append(snapshot)
+                
             return snapshots
 
         except Exception as e:
-            print(f"Error fetching quotes: {e}", file=sys.stderr)
+            print(f"Error fetching quotes and calculating indicators: {e}", file=sys.stderr)
             return [self._create_mock_snapshot(t) for t in tickers]
-
-    def _parse_quote_item(self, ticker: str, item: Dict[str, Any]) -> MarketSnapshot:
-        """Parse one result entry from get_equity_quotes into a MarketSnapshot."""
-        quote = item.get("quote", {})
-        
-        last_trade_str = quote.get("last_trade_price")
-        last_non_reg_str = quote.get("last_non_reg_trade_price")
-        time_reg = quote.get("venue_last_trade_time", "")
-        time_non_reg = quote.get("venue_last_non_reg_trade_time", "")
-
-        price = 100.0
-        if last_trade_str and last_non_reg_str:
-            if time_non_reg > time_reg:
-                price = float(last_non_reg_str)
-            else:
-                price = float(last_trade_str)
-        elif last_trade_str:
-            price = float(last_trade_str)
-        elif last_non_reg_str:
-            price = float(last_non_reg_str)
-
-        # Average volume is not returned by get_equity_quotes, so we default to a value
-        # that satisfies the minimum liquidity threshold (500,000)
-        average_volume = 1_000_000
-        
-        return MarketSnapshot(
-            ticker=ticker,
-            current_price=price,
-            average_volume=average_volume,
-            atr_percent=4.5,  # default constructive ATR% to pass screener filters (4%-5%)
-            sma_20=price * 0.98 if ticker != "SMCI" else price * 1.02,  # setup mocks to trigger long or short setup logically
-            sma_50=price * 0.96 if ticker != "SMCI" else price * 1.04,
-            sma_200=price * 0.90 if ticker != "SMCI" else price * 1.10,
-            rsi=55 if ticker != "SMCI" else 42,
-            relative_strength_vs_spy=1.5 if ticker != "SMCI" else -1.5,
-            latest_volume=int(average_volume * 1.1),
-            catalyst_note="Real-time quote fetched from Robinhood MCP."
-        )
 
     async def execute_trade(self, plan: TradePlan) -> Dict[str, Any]:
         """
@@ -256,12 +267,34 @@ class RobinhoodMCPClient:
             text_response = place_result.content[0].text
             print("Order Placement Result:")
             print(text_response)
-            if "API error" in text_response or "error" in text_response.lower() or '"detail"' in text_response:
+            try:
+                resp_json = json.loads(text_response)
+                # Successful order placement returns {"data": {"order": {...}}}
+                if "data" in resp_json and "order" in resp_json["data"]:
+                    return {"status": "success", "response": text_response}
                 return {"status": "failed", "error": text_response}
-            return {"status": "success", "response": text_response}
+            except Exception:
+                # Fallback check if response is not valid JSON
+                if "API error" in text_response or '"detail"' in text_response:
+                    return {"status": "failed", "error": text_response}
+                return {"status": "success", "response": text_response}
         except Exception as e:
             print(f"Live order placement failed: {e}", file=sys.stderr)
             return {"status": "failed", "error": f"Order placement failed: {e}"}
+
+    async def get_buying_power(self) -> float:
+        """Query the user's available buying power from the portfolio."""
+        if not self.account_number:
+            return 1000.00
+        try:
+            result = await self.session.call_tool("get_portfolio", {"account_number": self.account_number})
+            text_content = result.content[0].text
+            portfolio_data = json.loads(text_content)
+            bp_str = portfolio_data.get("data", {}).get("buying_power", {}).get("buying_power", "1000.00")
+            return float(bp_str)
+        except Exception as e:
+            print(f"Error fetching buying power: {e}", file=sys.stderr)
+            return 1000.00
 
     def _create_mock_snapshot(self, ticker: str) -> MarketSnapshot:
         """Create a default mock snapshot when tool call fails or is unavailable."""

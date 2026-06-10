@@ -22,31 +22,39 @@ from agents.head_agent import HeadAgent, AccountConfig, ScreenerConfig
 from data.robinhood_mcp_client import RobinhoodMCPClient
 
 
-async def run_trading_flow(tickers: list[str], macro_context: str) -> None:
+import dataclasses
+
+async def run_trading_flow(tickers: list[str], macro_context: str, force_shares: int | None = None) -> None:
     """Run the end-to-end signal engine and execution flow."""
     print("=" * 80)
     print("STARTING SWING TRADE SIGNAL ENGINE (AUTOMATED RUN)")
     print(f"Target Tickers: {tickers}")
     print(f"Macro Context: {macro_context}")
+    if force_shares is not None:
+        print(f"Forced Position Size: {force_shares} shares (Testing Mode)")
     print("=" * 80)
-
-    # Initialize HeadAgent (orchestrator with risk limits)
-    agent = HeadAgent(
-        account_config=AccountConfig(
-            account_balance=1000.00,  # $1,000 USD default
-            max_risk_percent=0.02,     # 2% risk per trade ($20)
-            max_open_trades=2
-        ),
-        screener_config=ScreenerConfig(
-            min_atr_percent=4.0,
-            max_atr_percent=5.0,
-            min_average_volume=500_000,
-            min_reward_to_risk=1.5
-        )
-    )
 
     # Initialize and connect the Robinhood MCP client
     async with RobinhoodMCPClient() as client:
+        # Fetch actual available buying power dynamically from your Robinhood account
+        buying_power = await client.get_buying_power()
+        print(f"Discovered actual buying power from portfolio: ${buying_power:.2f}")
+
+        # Initialize HeadAgent (orchestrator with risk limits)
+        agent = HeadAgent(
+            account_config=AccountConfig(
+                account_balance=buying_power,
+                max_risk_percent=0.02,     # 2% risk per trade (e.g. $5 risk for a $250 account)
+                max_open_trades=2
+            ),
+            screener_config=ScreenerConfig(
+                min_atr_percent=3.0,       # Widen to 3.0% to capture stocks like Ford/F
+                max_atr_percent=6.5,       # Widen to 6.5% to capture stocks like SOFI/PLTR
+                min_average_volume=500_000,
+                min_reward_to_risk=1.5
+            )
+        )
+
         # 1. Fetch real-time market snapshots from Robinhood MCP Server
         print(f"\n[Step 1/3] Fetching market snapshots for {len(tickers)} tickers...")
         snapshots = await client.get_snapshots(tickers)
@@ -62,6 +70,10 @@ async def run_trading_flow(tickers: list[str], macro_context: str) -> None:
         if not watchlist:
             print("\nNo setups passed the screener and risk management criteria. No trades executed.")
             return
+
+        # Override shares if force_shares is provided
+        if force_shares is not None:
+            watchlist = [dataclasses.replace(plan, shares=force_shares) for plan in watchlist]
 
         print(f"\nFound {len(watchlist)} trade plans that passed all criteria:")
         for plan in watchlist:
@@ -101,12 +113,18 @@ def main() -> None:
         default="war_escalation",
         help="Macro event override (e.g. war_escalation, risk_off, risk_on, recession)"
     )
+    parser.add_argument(
+        "--force-shares",
+        type=int,
+        default=None,
+        help="Force a specific number of shares (override risk sizing, e.g. 1 for testing)"
+    )
     
     args = parser.parse_args()
     ticker_list = [t.strip().upper() for t in args.tickers.split(",") if t.strip()]
 
     try:
-        asyncio.run(run_trading_flow(ticker_list, args.macro))
+        asyncio.run(run_trading_flow(ticker_list, args.macro, args.force_shares))
     except KeyboardInterrupt:
         print("\nEngine execution interrupted by user.")
     except Exception as e:
