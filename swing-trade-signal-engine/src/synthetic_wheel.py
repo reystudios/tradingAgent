@@ -1,0 +1,277 @@
+"""
+Synthetic Equity Wheel Strategy (The Wheelbarrow Method)
+
+This script implements a stock-only options wheel strategy for Robinhood accounts:
+1. "Put" Phase: Places a GTC limit buy order at a discount for target tickers we don't hold.
+2. "Call" Phase: Places a GTC limit sell order at a profit target for tickers we currently hold.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import dataclasses
+import json
+import os
+import sys
+import uuid
+from typing import Dict, List, Optional
+
+# Add path so imports work relative to src
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+from agents.head_agent import TradePlan, TradeBias
+from data.robinhood_mcp_client import RobinhoodMCPClient
+
+
+async def run_wheel_strategy(
+    tickers: List[str],
+    profit_target_percent: float,
+    entry_discount_percent: float,
+    max_allocation: float,
+) -> None:
+    print("=" * 80)
+    print("STARTING SYNTHETIC EQUITY WHEEL STRATEGY (WHEELBARROW METHOD)")
+    print(f"Target Tickers: {tickers}")
+    print(f"Profit Target: {profit_target_percent}%")
+    print(f"Entry Discount: {entry_discount_percent}%")
+    print(f"Max Allocation Per Ticker: ${max_allocation:.2f}")
+    print("=" * 80)
+
+    async with RobinhoodMCPClient() as client:
+        if not client.account_number:
+            print("CRITICAL ERROR: No active agentic account found.")
+            return
+
+        # 1. Fetch current positions
+        print("\n[Step 1] Fetching active positions...")
+        try:
+            positions_res = await client.session.call_tool(
+                "get_equity_positions", {"account_number": client.account_number}
+            )
+            positions_data = json.loads(positions_res.content[0].text)
+            positions_list = positions_data.get("data", {}).get("positions", [])
+        except Exception as e:
+            print(f"Error fetching positions: {e}", file=sys.stderr)
+            return
+
+        # Map active positions by symbol
+        active_positions = {}
+        for pos in positions_list:
+            symbol = pos.get("symbol")
+            total_qty = float(pos.get("quantity") or 0.0)
+            available_qty = float(pos.get("shares_available_for_sells") or 0.0)
+            avg_price = float(pos.get("average_buy_price") or 0.0)
+            if total_qty > 0 and symbol:
+                active_positions[symbol] = {
+                    "total_shares": total_qty,
+                    "available_shares": available_qty,
+                    "avg_price": avg_price,
+                }
+
+        print(f"Active Positions: {list(active_positions.keys())}")
+        for sym, data in active_positions.items():
+            print(f" - {sym}: {data['total_shares']} shares total ({data['available_shares']} available) @ ${data['avg_price']:.2f} (Value: ${data['total_shares'] * data['avg_price']:.2f})")
+
+        # 2. Fetch active orders
+        print("\n[Step 2] Fetching active orders...")
+        try:
+            orders_res = await client.session.call_tool(
+                "get_equity_orders", {"account_number": client.account_number}
+            )
+            orders_data = json.loads(orders_res.content[0].text)
+            orders_list = orders_data.get("data", {}).get("orders", [])
+        except Exception as e:
+            print(f"Error fetching orders: {e}", file=sys.stderr)
+            return
+
+        # Filter active (open) orders
+        active_orders = []
+        for order in orders_list:
+            state = order.get("state")
+            if state not in ["filled", "cancelled", "rejected", "failed", "partially_filled_cancelled"]:
+                active_orders.append(order)
+
+        # Group active orders by symbol and side
+        buys_by_symbol = {}
+        sells_by_symbol = {}
+        for order in active_orders:
+            symbol = order.get("symbol")
+            side = order.get("side")
+            qty = float(order.get("quantity") or 0.0)
+            price = float(order.get("price") or 0.0)
+            order_id = order.get("id")
+            
+            if not symbol:
+                continue
+
+            order_info = {"id": order_id, "quantity": qty, "price": price}
+            if side == "buy":
+                buys_by_symbol[symbol] = order_info
+            elif side == "sell":
+                sells_by_symbol[symbol] = order_info
+
+        print(f"Active Buy Orders: {list(buys_by_symbol.keys())}")
+        print(f"Active Sell Orders: {list(sells_by_symbol.keys())}")
+
+        # 3. Get Portfolio & Buying Power
+        buying_power = await client.get_buying_power()
+        print(f"\nAvailable Buying Power: ${buying_power:.2f}")
+
+        # 4. Process Call Phase (Sell Target for Owned Positions)
+        print("\n[Step 3] Processing CALL Phase (Take-Profit Sell Orders)...")
+        for symbol, pos_data in active_positions.items():
+            shares = int(pos_data["available_shares"])
+            avg_price = pos_data["avg_price"]
+            
+            # Check if there is an active sell order
+            if symbol in sells_by_symbol:
+                sell_info = sells_by_symbol[symbol]
+                print(f" -> {symbol}: Active limit sell order already exists for {sell_info['quantity']} shares at ${sell_info['price']:.2f}")
+                continue
+
+            if shares <= 0:
+                print(f" -> {symbol}: No available shares to sell (all held in other orders).")
+                continue
+
+            # Calculate profit target limit price
+            target_price = round(avg_price * (1 + profit_target_percent / 100), 2)
+            # Ensure it is at least $0.01 above average buy price to avoid selling at a loss
+            if target_price <= avg_price:
+                target_price = round(avg_price + 0.01, 2)
+
+            print(f" -> {symbol}: No active sell order found. Creating target sell order...")
+            plan = TradePlan(
+                ticker=symbol,
+                bias=TradeBias.SHORT, # Short maps to 'sell' side in the client
+                entry_trigger=target_price,
+                stop_loss=0.0,
+                target_1=0.0,
+                target_2=None,
+                shares=shares,
+                max_dollar_risk=0.0,
+                risk_per_share=0.0,
+                reward_to_risk_target_1=0.0,
+                setup_score=100.0,
+                reason=f"Covered Call phase for {symbol} at {profit_target_percent}% profit target.",
+                invalidation=""
+            )
+            
+            try:
+                exec_res = await client.execute_trade(plan)
+                if exec_res.get("status") == "success":
+                    print(f"SUCCESS: Placed target sell limit order for {shares} shares of {symbol} at ${target_price:.2f}")
+                else:
+                    print(f"FAILED to place sell order for {symbol}: {exec_res.get('error')}")
+            except Exception as e:
+                print(f"Exception during sell placement for {symbol}: {e}", file=sys.stderr)
+
+        # 5. Process Put Phase (Limit Buy at a Discount)
+        print("\n[Step 4] Processing PUT Phase (Discount Buy Orders)...")
+        # Find tickers we don't currently own or have active buy orders for
+        eligible_buy_tickers = []
+        for t in tickers:
+            if t in active_positions:
+                print(f" -> {t}: Already owned (total shares: {active_positions[t]['total_shares']}). Skipping buy phase.")
+            elif t in buys_by_symbol:
+                print(f" -> {t}: Active buy limit order already exists. Skipping buy phase.")
+            else:
+                eligible_buy_tickers.append(t)
+
+        if not eligible_buy_tickers:
+            print("No tickers eligible for new buy orders.")
+            return
+
+        # Fetch market prices using client's get_snapshots
+        print(f"Fetching quotes for eligible buy tickers: {eligible_buy_tickers}...")
+        snapshots = await client.get_snapshots(eligible_buy_tickers)
+        
+        for snap in snapshots:
+            symbol = snap.ticker
+            current_price = snap.current_price
+            
+            # Calculate buy limit price (discounted)
+            buy_price = round(current_price * (1 - entry_discount_percent / 100), 2)
+            
+            # Calculate position allocation
+            allocation = min(buying_power, max_allocation)
+            shares = int(allocation // buy_price)
+            
+            if shares <= 0:
+                print(f" -> {symbol}: Allocation of ${allocation:.2f} is insufficient to buy shares at ${buy_price:.2f} (needs at least ${buy_price:.2f}).")
+                continue
+
+            print(f" -> {symbol}: Planning buy limit order of {shares} shares at ${buy_price:.2f} (Current Price: ${current_price:.2f})")
+            
+            plan = TradePlan(
+                ticker=symbol,
+                bias=TradeBias.LONG, # Long maps to 'buy' side in the client
+                entry_trigger=buy_price,
+                stop_loss=0.0,
+                target_1=0.0,
+                target_2=None,
+                shares=shares,
+                max_dollar_risk=0.0,
+                risk_per_share=0.0,
+                reward_to_risk_target_1=0.0,
+                setup_score=100.0,
+                reason=f"Cash-Secured Put phase for {symbol} at {entry_discount_percent}% discount.",
+                invalidation=""
+            )
+            
+            try:
+                exec_res = await client.execute_trade(plan)
+                if exec_res.get("status") == "success":
+                    print(f"SUCCESS: Placed buy limit order for {shares} shares of {symbol} at ${buy_price:.2f}")
+                    # Deduct from simulated buying power to avoid over-allocating on subsequent tickers in this loop
+                    buying_power -= (shares * buy_price)
+                else:
+                    print(f"FAILED to place buy order for {symbol}: {exec_res.get('error')}")
+            except Exception as e:
+                print(f"Exception during buy placement for {symbol}: {e}", file=sys.stderr)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Synthetic Equity Wheel Strategy (The Wheelbarrow Method)")
+    parser.add_argument(
+        "--tickers",
+        type=str,
+        default="AAL,F,SOFI",
+        help="Comma-separated list of target tickers to cycle in the wheel"
+    )
+    parser.add_argument(
+        "--profit-target",
+        type=float,
+        default=3.0,
+        help="Target profit percentage for covered sell orders (default: 3.0%%)"
+    )
+    parser.add_argument(
+        "--entry-discount",
+        type=float,
+        default=2.0,
+        help="Discount percentage below current price to place buy limit orders (default: 2.0%%)"
+    )
+    parser.add_argument(
+        "--max-allocation",
+        type=float,
+        default=100.0,
+        help="Maximum allocation in USD per ticker (default: $100.00)"
+    )
+
+    args = parser.parse_args()
+    ticker_list = [t.strip().upper() for t in args.tickers.split(",") if t.strip()]
+
+    try:
+        asyncio.run(run_wheel_strategy(
+            tickers=ticker_list,
+            profit_target_percent=args.profit_target,
+            entry_discount_percent=args.entry_discount,
+            max_allocation=args.max_allocation
+        ))
+    except KeyboardInterrupt:
+        print("\nWheel engine execution interrupted by user.")
+    except Exception as e:
+        print(f"\nWheel engine execution failed: {e}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()
