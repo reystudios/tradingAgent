@@ -27,6 +27,8 @@ async def run_wheel_strategy(
     tickers: List[str],
     profit_target_percent: float,
     entry_discount_percent: float,
+    stop_loss_percent: Optional[float],
+    trend_filter: bool,
     max_allocation: float,
 ) -> None:
     print("=" * 80)
@@ -34,6 +36,11 @@ async def run_wheel_strategy(
     print(f"Target Tickers: {tickers}")
     print(f"Profit Target: {profit_target_percent}%")
     print(f"Entry Discount: {entry_discount_percent}%")
+    if stop_loss_percent is not None:
+        print(f"Stop Loss: {stop_loss_percent}%")
+    else:
+        print("Stop Loss: Disabled")
+    print(f"Trend Filter Safety Gate: {'Enabled' if trend_filter else 'Disabled'}")
     print(f"Max Allocation Per Ticker: ${max_allocation:.2f}")
     print("=" * 80)
 
@@ -113,21 +120,116 @@ async def run_wheel_strategy(
         print(f"Active Buy Orders: {list(buys_by_symbol.keys())}")
         print(f"Active Sell Orders: {list(sells_by_symbol.keys())}")
 
+        # Get quotes for owned positions to check for stop-loss
+        current_prices = {}
+        if active_positions:
+            print(f"\nFetching quotes for active positions to evaluate stop-loss: {list(active_positions.keys())}...")
+            pos_snapshots = await client.get_snapshots(active_positions.keys())
+            for snap in pos_snapshots:
+                current_prices[snap.ticker] = snap.current_price
+
         # 3. Get Portfolio & Buying Power
         buying_power = await client.get_buying_power()
         print(f"\nAvailable Buying Power: ${buying_power:.2f}")
 
-        # 4. Process Call Phase (Sell Target for Owned Positions)
+        # 4. Check for Stop-Loss Breaches
+        if stop_loss_percent is not None:
+            print("\n[Step 2.5] Evaluating Stop-Loss triggers...")
+            positions_to_exit = []
+            for symbol, pos_data in list(active_positions.items()):
+                avg_price = pos_data["avg_price"]
+                current_price = current_prices.get(symbol)
+                if not current_price:
+                    continue
+                
+                stop_loss_price = round(avg_price * (1 - stop_loss_percent / 100), 2)
+                pnl_percent = ((current_price - avg_price) / avg_price) * 100
+                print(f" -> {symbol}: Current Price = ${current_price:.2f} | Average Buy Price = ${avg_price:.2f} | PnL = {pnl_percent:+.2f}% | Stop Loss = ${stop_loss_price:.2f}")
+                
+                if current_price <= stop_loss_price:
+                    print(f"!!! CRITICAL: {symbol} current price ${current_price:.2f} has breached stop-loss limit of ${stop_loss_price:.2f} (Breached by {stop_loss_percent}% threshold) !!!")
+                    positions_to_exit.append((symbol, pos_data, current_price))
+
+            for symbol, pos_data, current_price in positions_to_exit:
+                total_shares = int(pos_data["total_shares"])
+                print(f"Exiting position for {symbol}: selling all {total_shares} shares...")
+                
+                # 1. Cancel open limit sell order if it exists
+                if symbol in sells_by_symbol:
+                    order_id = sells_by_symbol[symbol]["id"]
+                    print(f" -> Cancelling open sell order {order_id} first...")
+                    try:
+                        cancel_res = await client.session.call_tool("cancel_equity_order", {
+                            "account_number": client.account_number,
+                            "order_id": order_id
+                        })
+                        print(f" -> Cancel response: {cancel_res.content[0].text}")
+                        # Remove from sells_by_symbol so we don't think it is still active
+                        sells_by_symbol.pop(symbol, None)
+                        await asyncio.sleep(2) # Give cancel time to propagate
+                    except Exception as e:
+                        print(f" -> Error cancelling sell order: {e}", file=sys.stderr)
+                
+                # 2. Place marketable limit order to exit immediately
+                exit_price = round(current_price * 0.95, 2)
+                plan = TradePlan(
+                    ticker=symbol,
+                    bias=TradeBias.SHORT, # Sell side
+                    entry_trigger=exit_price,
+                    stop_loss=0.0,
+                    target_1=0.0,
+                    target_2=None,
+                    shares=total_shares,
+                    max_dollar_risk=0.0,
+                    risk_per_share=0.0,
+                    reward_to_risk_target_1=0.0,
+                    setup_score=100.0,
+                    reason=f"Stop-Loss Exit for {symbol} at ${current_price:.2f} (Breached avg buy price ${avg_price:.2f} by {stop_loss_percent}%).",
+                    invalidation=""
+                )
+                
+                try:
+                    exec_res = await client.execute_trade(plan)
+                    if exec_res.get("status") == "success":
+                        print(f"SUCCESS: Stop-loss executed. Placed marketable limit sell order for {total_shares} shares of {symbol} at ${exit_price:.2f}")
+                        # Remove from active positions since we exited
+                        active_positions.pop(symbol, None)
+                    else:
+                        print(f"FAILED to place exit order for {symbol}: {exec_res.get('error')}")
+                except Exception as e:
+                    print(f"Exception during exit placement for {symbol}: {e}", file=sys.stderr)
+
+        # 5. Process Call Phase (Sell Target for Owned Positions)
         print("\n[Step 3] Processing CALL Phase (Take-Profit Sell Orders)...")
         for symbol, pos_data in active_positions.items():
             shares = int(pos_data["available_shares"])
             avg_price = pos_data["avg_price"]
+            total_shares = int(pos_data["total_shares"])
             
             # Check if there is an active sell order
             if symbol in sells_by_symbol:
                 sell_info = sells_by_symbol[symbol]
-                print(f" -> {symbol}: Active limit sell order already exists for {sell_info['quantity']} shares at ${sell_info['price']:.2f}")
-                continue
+                sell_qty = int(float(sell_info["quantity"]))
+                
+                if sell_qty == total_shares:
+                    print(f" -> {symbol}: Active limit sell order already exists for the correct amount of {sell_qty} shares at ${sell_info['price']:.2f}")
+                    continue
+                else:
+                    print(f" -> {symbol}: Quantity mismatch (owned {total_shares} shares total, but active sell order is for {sell_qty} shares). Cancelling and replacing...")
+                    order_id = sell_info["id"]
+                    try:
+                        cancel_res = await client.session.call_tool("cancel_equity_order", {
+                            "account_number": client.account_number,
+                            "order_id": order_id
+                        })
+                        print(f" -> Cancel response: {cancel_res.content[0].text}")
+                        sells_by_symbol.pop(symbol, None)
+                        shares = total_shares # Now sell all owned shares
+                        await asyncio.sleep(2)
+                    except Exception as e:
+                        print(f" -> Error cancelling mismatched order: {e}", file=sys.stderr)
+                        # Fallback to available shares
+                        shares = int(pos_data["available_shares"])
 
             if shares <= 0:
                 print(f" -> {symbol}: No available shares to sell (all held in other orders).")
@@ -189,6 +291,29 @@ async def run_wheel_strategy(
             symbol = snap.ticker
             current_price = snap.current_price
             
+            # Apply trend filtering if enabled
+            if trend_filter:
+                sma_20 = snap.sma_20
+                rsi = snap.rsi
+                rel_strength = snap.relative_strength_vs_spy
+                
+                print(f" -> Checking trend safety for {symbol}: Price = ${current_price:.2f} | SMA_20 = {f'${sma_20:.2f}' if sma_20 else 'N/A'} | RSI = {f'{rsi:.1f}' if rsi else 'N/A'} | RS vs SPY = {f'{rel_strength:+.2f}%' if rel_strength is not None else 'N/A'}")
+                
+                # Filter 1: Price above SMA_20
+                if sma_20 is not None and current_price < sma_20:
+                    print(f"    [SKIP] {symbol} is in a downtrend (Price below 20-day SMA).")
+                    continue
+                
+                # Filter 2: RSI >= 40
+                if rsi is not None and rsi < 40:
+                    print(f"    [SKIP] {symbol} has weak momentum (RSI is {rsi:.1f} < 40).")
+                    continue
+                
+                # Filter 3: Relative Strength vs SPY >= -2.0%
+                if rel_strength is not None and rel_strength < -2.0:
+                    print(f"    [SKIP] {symbol} is underperforming SPY (RS is {rel_strength:+.2f}%).")
+                    continue
+
             # Calculate buy limit price (discounted)
             buy_price = round(current_price * (1 - entry_discount_percent / 100), 2)
             
@@ -251,6 +376,17 @@ def main() -> None:
         help="Discount percentage below current price to place buy limit orders (default: 2.0%%)"
     )
     parser.add_argument(
+        "--stop-loss",
+        type=float,
+        default=5.0,
+        help="Stop-loss percentage below average buy price (default: 5.0%%, pass 0 to disable)"
+    )
+    parser.add_argument(
+        "--no-trend-filter",
+        action="store_true",
+        help="Disable technical trend filter safety gate (allows placing buy orders on downtrending assets)"
+    )
+    parser.add_argument(
         "--max-allocation",
         type=float,
         default=100.0,
@@ -259,12 +395,16 @@ def main() -> None:
 
     args = parser.parse_args()
     ticker_list = [t.strip().upper() for t in args.tickers.split(",") if t.strip()]
+    stop_loss = args.stop_loss if args.stop_loss > 0 else None
+    trend_filter = not args.no_trend_filter
 
     try:
         asyncio.run(run_wheel_strategy(
             tickers=ticker_list,
             profit_target_percent=args.profit_target,
             entry_discount_percent=args.entry_discount,
+            stop_loss_percent=stop_loss,
+            trend_filter=trend_filter,
             max_allocation=args.max_allocation
         ))
     except KeyboardInterrupt:
