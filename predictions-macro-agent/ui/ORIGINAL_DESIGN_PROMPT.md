@@ -1,0 +1,93 @@
+# Claude Design prompt — Macro Edge Agent dashboard (React)
+
+> Paste everything below the line into Claude (Design) and **attach your two reference
+> images**: Image 1 = the color-separation / layout reference, Image 2 = the portfolio /
+> P&L chart reference. The project is already scaffolded (Vite + React + TS + Tailwind +
+> Recharts) in `ui/frontend/` with a typed API client and reference components — Claude
+> Design should **extend and restyle within that scaffold**, not start from scratch.
+
+---
+
+Redesign and polish the operator dashboard for my "Macro Edge Agent" — a read-only,
+auto-refreshing cockpit for a multi-daemon system that bets on Polymarket prediction
+markets. It is a monitoring dashboard, not a trading terminal: no order buttons, just rich
+live visibility.
+
+## Stack & where the code goes (already set up)
+
+- **Vite + React 18 + TypeScript + TailwindCSS + Recharts**, in `ui/frontend/`.
+- The **typed API client is `src/api.ts`** — import its types and fetchers; do NOT redefine
+  types or hardcode fetch URLs. Helpers (`usePoll`, `useCountUp`, `money`, `pct`,
+  `localTime`, `fmtAge`, `dirColor`) are in `src/lib.ts`.
+- Reference components already exist and should be matched in quality/pattern:
+  `src/components/Panel.tsx` (card surface), `src/components/Portfolio.tsx` (hero + equity
+  chart), `src/components/Health.tsx` (daemon strip). `src/App.tsx` composes everything and
+  has plain functional versions of the remaining panels (Items, Combinations, Trades,
+  Calibration) — **restyle and enrich these**, keep them wired to `api.ts`.
+- The Tailwind theme (`tailwind.config.js`) defines the palette: `base`, `panel`, `panel2`,
+  `edge`, `ink`, `dim`, and semantic `bull`/`bear`/`warn`, plus cool `accent`/`accent2`.
+  Use these tokens; add to the theme rather than hardcoding hex.
+- Everything polls every 3s via `usePoll`. Keep that model.
+
+## The data API (bind to `src/api.ts` — these are the real shapes)
+
+`getConfig` → `{dry_run, max_bet_usd, daily_loss_limit_usd, edge_threshold,
+confidence_floor, ttl}` · `getPortfolio` → `{bankroll, equity, realized_pnl,
+realized_pnl_pct, realized_today, open_exposure, available, committed_today,
+trades:{total_trades, by_status}}` · `getSeries(window)` → `{window, equity:[{t,v}],
+committed:[{t,v}], activity:[{t,fired,evaluated}]}` (window ∈ 1D|1W|1M|ALL) · `getHealth` →
+`[{agent, status, last_beat, last_signal_at, stale}]` (agents: quant, sentiment, buzz,
+calendar, **resolver**, master) · `getItems` → per-item 4 signal readings + `eligible` ·
+`getCombinations` → the edge feed with `fired` + `reason` (reasons include `not_price_market`)
+· `getTrades` · `getCalibration` → `{combo:{total,wins,accuracy}}`.
+
+## Layout (keep every section; make it a polished dashboard)
+
+1. **Top bar** — product name, **DRY RUN / LIVE** badge (amber/red), live clock, risk-config
+   summary.
+2. **Portfolio hero** (biggest upgrade — model on Image 2): large **equity** (count-up),
+   realized **P/L** with green/red + arrow, secondary stats (available, open exposure,
+   committed today, trades), a **gradient equity area chart** (blue→purple like Image 2), a
+   **1D/1W/1M/ALL** toggle, and a small **activity sparkline** from `series.activity`
+   (evaluated with fired highlighted) — the "system is alive" pulse, populated even before
+   any trade resolves.
+3. **Daemon health strip** — card per daemon, status dot (green ok / amber stale / red
+   erroring), pulsing when healthy.
+4. **Tracked items** — 4 signal readings per item colored by direction, confidence, age,
+   stale marker, and an eligibility indicator.
+5. **Combination / edge feed** — live stream; FIRED = green chip, rejected = muted chip
+   showing `reason`; **new rows flash/slide in** (use the `flash` animation in the theme).
+6. **Trade log** — recent trades: side, bet, edge, status.
+7. **Calibration** — accuracy per combination (bars or colored %: ≥60 green, 50–60 neutral,
+   <50 red).
+
+## Color — the #1 fix (reference Image 1)
+
+The old UI was almost all green on near-black and hard to read. Use the scaffold's palette:
+a **deep neutral slate base** with **clearly separated elevated panels** (`panel`/`panel2`
+cards with `edge` borders), **green ONLY for bullish/profit/healthy**, **red for
+bearish/loss/error**, **amber for stale/warning/dry-run**, and a **cool accent
+(sky/indigo)** for chrome, headers, selected states, and chart strokes — NOT green. Strong
+contrast, generous spacing, readability over density. Match the sectioned, calm look of
+Image 1.
+
+## Animation & liveness
+
+Count-up money numbers (`useCountUp`), flash new feed/trade rows since last poll, pulse
+healthy status dots, animate the activity sparkline and smooth chart transitions on window
+change. Subtle and performant — the theme already honors `prefers-reduced-motion`.
+
+## Honesty about the data (don't fake it)
+
+- Realized PnL comes from resolved markets via the resolver daemon. In a fresh dry run the
+  **equity line can be flat at bankroll** until markets resolve — render that truthfully and
+  lean on the **committed-capital** and **activity** series for early liveness. Do not invent
+  a climbing equity curve.
+- `direction` (bullish/bearish/neutral) ≠ `side` (YES/NO) — color by the semantic meaning.
+- Timestamps are UTC strings; display in local time (`localTime`).
+
+## Output
+
+Produce/modify files under `ui/frontend/src/` (components + App), using `src/api.ts` types
+and the Tailwind theme tokens. Keep it building with `npm run build`. Prefer small focused
+components under `src/components/`, composed in `App.tsx`.

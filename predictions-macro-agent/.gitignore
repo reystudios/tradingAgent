@@ -1,0 +1,14 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.db
+*.db-wal
+*.db-shm
+# Process lifecycle files (cli.py start/stop/status)
+*.pid
+macro_agent.stop
+# Kalshi private key (never commit) — used via KALSHI_PRIVATE_KEY_PATH
+*.pem
+*.key

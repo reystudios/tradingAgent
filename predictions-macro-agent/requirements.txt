@@ -1,0 +1,27 @@
+# Core
+anthropic>=0.40.0
+httpx>=0.27.0
+python-dotenv>=1.0.0
+feedparser>=6.0.0
+rich>=13.0.0
+cryptography>=41.0.0
+# Verify TLS against the OS trust store (Windows/macOS/Linux) so CAs from a TLS-intercepting
+# antivirus/proxy (Avast, Zscaler, corporate MITM) are trusted without disabling verification.
+truststore>=0.9.0
+
+# Quant price data (free): yfinance for commodities/equities, Coinbase via httpx
+yfinance>=0.2.40
+
+# Buzz sources (free tier): Google Trends + Reddit
+pytrends>=4.9.0
+praw>=7.7.0            # optional — only used if REDDIT_CLIENT_ID is set
+
+# UI
+fastapi>=0.110.0
+uvicorn>=0.29.0
+
+# Live trading: Kalshi signs every private request with an RSA key. `cryptography`
+# (listed under Core above) is the only extra dependency — no separate client needed.
+
+# Tests (offline, no network/keys needed)
+pytest>=7.0.0

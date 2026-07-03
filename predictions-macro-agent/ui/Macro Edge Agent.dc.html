@@ -1,0 +1,966 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet data-dc-atomics>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#0c0a14;color:#ece8f5;font-family:'IBM Plex Sans',system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+  ::selection{background:rgba(167,139,250,0.25)}
+  *::-webkit-scrollbar{width:9px;height:9px}
+  *::-webkit-scrollbar-thumb{background:#2c2640;border-radius:8px;border:2px solid #0c0a14}
+  *::-webkit-scrollbar-track{background:transparent}
+  @keyframes flashRow{0%{background:rgba(167,139,250,0.20);transform:translateY(-5px)}100%{background:transparent;transform:none}}
+  @keyframes pulseDot{0%,100%{opacity:1}50%{opacity:0.35}}
+  @keyframes ping{0%{transform:scale(1);opacity:0.55}80%,100%{transform:scale(2.4);opacity:0}}
+  @keyframes livePulse{0%,100%{opacity:1}50%{opacity:0.25}}
+  @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</helmet>
+
+<div style="max-width:1480px;margin:0 auto;padding:0 22px 60px">
+
+  <!-- ============ TOP BAR ============ -->
+  <header style="position:sticky;top:0;z-index:30;display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap;padding:14px 4px 13px;margin-bottom:6px;border-bottom:1px solid #2c2640;background:rgba(12,10,20,0.86);backdrop-filter:blur(10px)">
+    <div style="display:flex;align-items:center;gap:12px;min-width:220px">
+      <div style="width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,#a78bfa,#f472b6);display:flex;align-items:center;justify-content:center;font-size:15px;color:#0c0a14;font-weight:700;box-shadow:0 4px 14px -4px rgba(167,139,250,0.6)">◈</div>
+      <div>
+        <h1 style="margin:0;font-size:16px;font-weight:600;letter-spacing:-0.01em;line-height:1.1">Macro Edge Agent</h1>
+        <div style="font:500 10.5px/1.2 'IBM Plex Mono',monospace;color:#9d93b5;letter-spacing:0.04em">KALSHI · MULTI-DAEMON COCKPIT</div>
+      </div>
+    </div>
+
+    <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap">
+      <!-- AGENT RUN CONTROL -->
+      <div style="display:flex;align-items:center;gap:9px;padding:5px 6px 5px 10px;border:1px solid #2c2640;border-radius:11px;background:#16131f">
+        <span style="{{ runPillStyle }}"><span style="{{ runDotStyle }}"></span>{{ runLabel }}</span>
+        <div style="display:flex;gap:3px;padding-left:7px;border-left:1px solid #2c2640">
+          <sc-for list="{{ runControls }}" as="o" hint-placeholder-count="2">
+            <button onClick="{{ o.onClick }}" style="{{ o.style }}"><span style="{{ o.iconStyle }}">{{ o.icon }}</span>{{ o.label }}</button>
+          </sc-for>
+        </div>
+      </div>
+
+      <!-- risk config summary -->
+      <div style="display:flex;align-items:center;gap:14px;padding:6px 14px;border:1px solid #2c2640;border-radius:10px;background:#16131f;font:500 11.5px/1 'IBM Plex Mono',monospace;color:#9d93b5">
+        <span>edge&nbsp;<span style="color:#ece8f5">≥{{ cfgEdge }}</span></span>
+        <span style="color:#2c2640">·</span>
+        <span>conf&nbsp;<span style="color:#ece8f5">≥{{ cfgConf }}</span></span>
+        <span style="color:#2c2640">·</span>
+        <span>max&nbsp;<span style="color:#ece8f5">{{ cfgMax }}</span></span>
+        <span style="color:#2c2640">·</span>
+        <span>daily&nbsp;<span style="color:#ece8f5">{{ cfgDaily }}</span></span>
+      </div>
+
+      <!-- LLM source toggle -->
+      <div style="display:flex;align-items:center;gap:8px">
+        <span style="font:600 9.5px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.14em;color:#6b6285">LLM</span>
+        <div style="position:relative;display:flex;padding:3px;border:1px solid #2c2640;border-radius:9px;background:#0c0a14">
+          <div style="{{ llmHighlight }}"></div>
+          <sc-for list="{{ llmOpts }}" as="o" hint-placeholder-count="2">
+            <button onClick="{{ o.onClick }}" style="{{ o.style }}" title="{{ o.title }}">
+              <span style="{{ o.dotStyle }}"></span>{{ o.label }}
+            </button>
+          </sc-for>
+        </div>
+      </div>
+
+      <!-- DRY / LIVE badge -->
+      <sc-if value="{{ isDry }}" hint-placeholder-val="{{ true }}">
+        <span style="display:inline-flex;align-items:center;gap:7px;padding:7px 13px;border-radius:9px;font:600 11px/1 'IBM Plex Mono',monospace;letter-spacing:0.08em;background:rgba(251,191,36,0.13);color:#fbbf24;border:1px solid rgba(251,191,36,0.3)">
+          <span style="width:7px;height:7px;border-radius:50%;background:#fbbf24;animation:pulseDot 2s ease-in-out infinite"></span>DRY RUN
+        </span>
+      </sc-if>
+
+      <div style="text-align:right;min-width:110px">
+        <div style="font:600 15px/1 'IBM Plex Mono',monospace;color:#ece8f5;letter-spacing:0.02em">{{ clock }}</div>
+        <div style="{{ liveTextStyle }}">
+          <span style="{{ liveDotStyle }}"></span>{{ liveText }}
+        </div>
+      </div>
+
+      <!-- CLOSE / SHUTDOWN -->
+      <button onClick="{{ askClose }}" title="Stop agent & close cockpit" aria-label="Stop agent and close" style="display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:9px;border:1px solid #2c2640;background:#16131f;color:#9d93b5;cursor:pointer;font-size:15px;line-height:1;transition:all .15s" style-hover="background:rgba(248,113,113,0.12);border-color:rgba(248,113,113,0.35);color:#f87171">✕</button>
+    </div>
+  </header>
+
+  <!-- SHUTDOWN CONFIRM -->
+  <sc-if value="{{ showConfirm }}" hint-placeholder-val="{{ false }}">
+    <div style="position:fixed;inset:0;z-index:80;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(6,5,12,0.72);backdrop-filter:blur(4px)">
+      <div style="width:380px;max-width:100%;padding:22px;border:1px solid #2c2640;border-radius:16px;background:#16131f;box-shadow:0 30px 80px -20px rgba(0,0,0,0.85)">
+        <div style="display:flex;align-items:center;gap:11px">
+          <span style="width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;background:rgba(248,113,113,0.12);color:#f87171;font-size:15px">■</span>
+          <h3 style="margin:0;font:600 15px/1.2 'IBM Plex Sans',sans-serif;color:#ece8f5">Stop agent &amp; close?</h3>
+        </div>
+        <p style="margin:13px 0 0;font:400 12.5px/1.55 'IBM Plex Sans',sans-serif;color:#9d93b5">This shuts down every daemon, halts the edge feed, and closes the cockpit. Open positions are unaffected.</p>
+        <div style="display:flex;gap:9px;justify-content:flex-end;margin-top:20px">
+          <button onClick="{{ cancelClose }}" style="padding:9px 16px;border-radius:9px;border:1px solid #2c2640;background:transparent;color:#9d93b5;font:600 12px/1 'IBM Plex Sans',sans-serif;cursor:pointer">Cancel</button>
+          <button onClick="{{ confirmClose }}" style="padding:9px 16px;border-radius:9px;border:1px solid rgba(248,113,113,0.32);background:rgba(248,113,113,0.14);color:#f87171;font:600 12px/1 'IBM Plex Sans',sans-serif;cursor:pointer">Stop &amp; close</button>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- ============ SYSTEM STATE STRIP ============ -->
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:11px 16px;margin:10px 0 16px;border:1px solid #2c2640;border-radius:12px;background:linear-gradient(180deg,#1e1a2b,#16131f)">
+    <div style="display:flex;align-items:center;gap:13px">
+      <span style="font:600 10px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.14em;color:#9d93b5">SYSTEM STATE</span>
+      <div style="display:inline-flex;gap:3px;padding:3px;border:1px solid #2c2640;border-radius:9px;background:#0c0a14">
+        <sc-for list="{{ stateOpts }}" as="o" hint-placeholder-count="2">
+          <button onClick="{{ o.onClick }}" style="{{ o.style }}">{{ o.label }}</button>
+        </sc-for>
+      </div>
+    </div>
+    <div style="font:400 12px/1.4 'IBM Plex Sans',sans-serif;color:#9d93b5;max-width:560px;text-align:right">{{ stateBlurb }}</div>
+  </div>
+
+  <!-- ============ PORTFOLIO HERO ============ -->
+  <section style="background:#16131f;border:1px solid #2c2640;border-radius:16px;box-shadow:0 14px 40px -20px rgba(0,0,0,0.8);overflow:hidden;margin-bottom:16px">
+    <header style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:14px 20px 13px;border-bottom:1px solid #2c2640">
+      <div style="display:flex;align-items:center;gap:12px">
+        <h2 style="margin:0;font:600 11px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.13em;text-transform:uppercase;color:#9d93b5">Portfolio</h2>
+        <span style="font:500 10px/1 'IBM Plex Mono',monospace;color:#6b6285;padding:3px 7px;border:1px solid #2c2640;border-radius:5px">paper · pre-fee</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:7px">
+          <span style="font:600 9px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.14em;color:#6b6285">HERO</span>
+          <div style="display:inline-flex;gap:3px;padding:3px;border:1px solid #2c2640;border-radius:8px;background:#0c0a14">
+            <sc-for list="{{ heroOpts }}" as="o" hint-placeholder-count="3">
+              <button onClick="{{ o.onClick }}" style="{{ o.style }}">{{ o.label }}</button>
+            </sc-for>
+          </div>
+        </div>
+        <div style="display:inline-flex;gap:3px;padding:3px;border:1px solid #2c2640;border-radius:8px;background:#0c0a14">
+          <sc-for list="{{ windowOpts }}" as="o" hint-placeholder-count="4">
+            <button onClick="{{ o.onClick }}" style="{{ o.style }}">{{ o.label }}</button>
+          </sc-for>
+        </div>
+      </div>
+    </header>
+
+    <!-- HERO VARIANT A : classic split -->
+    <sc-if value="{{ heroA }}" hint-placeholder-val="{{ true }}">
+      <div style="display:grid;grid-template-columns:minmax(240px,1fr) minmax(340px,1.9fr);gap:26px;padding:22px 20px 20px">
+        <div style="border-right:1px solid #2c2640;padding-right:24px">
+          <div style="font:600 10px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.14em;color:#9d93b5">EQUITY</div>
+          <div style="margin-top:7px;font:600 42px/1 'IBM Plex Mono',monospace;letter-spacing:-0.01em;color:#ece8f5">{{ eqDisplay }}</div>
+          <div style="margin-top:8px;display:inline-flex;align-items:center;gap:7px;padding:5px 10px;border-radius:8px;{{ realizedChipStyle }}">
+            <span style="font-size:12px">{{ realizedArrow }}</span>
+            <span style="font:600 13px/1 'IBM Plex Mono',monospace">{{ realizedStr }}</span>
+            <span style="font:500 12px/1 'IBM Plex Mono',monospace;opacity:0.72">({{ realizedPct }})</span>
+            <span style="font:400 10.5px/1 'IBM Plex Sans',sans-serif;opacity:0.6;letter-spacing:0.04em">realized</span>
+          </div>
+          <div style="margin-top:20px;display:grid;gap:11px">
+            <sc-for list="{{ stats }}" as="s" hint-placeholder-count="4">
+              <div style="display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding-bottom:10px;border-bottom:1px solid rgba(44,38,64,0.55)">
+                <span style="font:400 12.5px/1 'IBM Plex Sans',sans-serif;color:#9d93b5">{{ s.label }}</span>
+                <span style="font:600 13.5px/1 'IBM Plex Mono',monospace;color:{{ s.color }}">{{ s.value }}</span>
+              </div>
+            </sc-for>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column">
+          <div ref="{{ refEqA }}" style="flex:1;min-height:196px;position:relative">{{ eqChartA }}</div>
+          <div style="margin-top:14px;padding-top:14px;border-top:1px solid #2c2640">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:7px">
+              <span style="font:600 9.5px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.13em;color:#9d93b5">ACTIVITY · evaluated / <span style="color:#a78bfa">fired</span></span>
+              <span style="font:500 10.5px/1 'IBM Plex Mono',monospace;color:#6b6285">{{ activitySummary }}</span>
+            </div>
+            <div ref="{{ refActA }}" style="height:48px;position:relative">{{ activityBarsA }}</div>
+          </div>
+        </div>
+      </div>
+    </sc-if>
+
+    <!-- HERO VARIANT B : stat cards + dual chart -->
+    <sc-if value="{{ heroB }}" hint-placeholder-val="{{ true }}">
+      <div style="padding:20px">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:18px">
+          <sc-for list="{{ statCards }}" as="c" hint-placeholder-count="5">
+            <div style="padding:13px 15px;border:1px solid #2c2640;border-radius:11px;background:#0c0a14">
+              <div style="font:500 10px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.1em;color:#9d93b5;text-transform:uppercase">{{ c.label }}</div>
+              <div style="margin-top:8px;font:600 21px/1 'IBM Plex Mono',monospace;color:{{ c.color }}">{{ c.value }}</div>
+              <div style="margin-top:4px;font:400 10.5px/1 'IBM Plex Sans',sans-serif;color:#6b6285">{{ c.sub }}</div>
+            </div>
+          </sc-for>
+        </div>
+        <div style="display:grid;grid-template-columns:1.8fr 1fr;gap:18px">
+          <div>
+            <div style="font:600 9.5px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.13em;color:#9d93b5;margin-bottom:8px">EQUITY</div>
+            <div ref="{{ refEqB }}" style="height:180px;position:relative">{{ eqChartB }}</div>
+          </div>
+          <div>
+            <div style="font:600 9.5px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.13em;color:#9d93b5;margin-bottom:8px">COMMITTED CAPITAL</div>
+            <div ref="{{ refCommB }}" style="height:110px;position:relative">{{ commChartB }}</div>
+            <div style="margin-top:12px;display:flex;align-items:center;justify-content:space-between">
+              <span style="font:600 9.5px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.13em;color:#9d93b5">ACTIVITY</span>
+              <span style="font:500 10px/1 'IBM Plex Mono',monospace;color:#6b6285">{{ activitySummary }}</span>
+            </div>
+            <div ref="{{ refActB }}" style="height:44px;margin-top:6px;position:relative">{{ activityBarsB }}</div>
+          </div>
+        </div>
+      </div>
+    </sc-if>
+
+    <!-- HERO VARIANT C : centered overlay -->
+    <sc-if value="{{ heroC }}" hint-placeholder-val="{{ true }}">
+      <div style="position:relative;padding:22px 20px 18px">
+        <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:20px;flex-wrap:wrap;position:relative;z-index:2">
+          <div>
+            <div style="font:600 10px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.14em;color:#9d93b5">EQUITY</div>
+            <div style="margin-top:6px;font:600 48px/1 'IBM Plex Mono',monospace;letter-spacing:-0.02em;color:#ece8f5">{{ eqDisplay }}</div>
+          </div>
+          <div style="display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:9px;{{ realizedChipStyle }}">
+            <span style="font-size:13px">{{ realizedArrow }}</span>
+            <span style="font:600 15px/1 'IBM Plex Mono',monospace">{{ realizedStr }}</span>
+            <span style="font:500 13px/1 'IBM Plex Mono',monospace;opacity:0.72">({{ realizedPct }})</span>
+          </div>
+        </div>
+        <div ref="{{ refEqC }}" style="height:230px;margin-top:8px;position:relative;z-index:1">{{ eqChartC }}</div>
+        <div style="display:flex;align-items:center;gap:22px;flex-wrap:wrap;margin-top:10px">
+          <span style="display:inline-flex;align-items:center;gap:7px;font:500 11px/1 'IBM Plex Sans',sans-serif;color:#9d93b5"><span style="width:16px;height:3px;border-radius:2px;background:linear-gradient(90deg,#a78bfa,#f472b6)"></span>equity</span>
+          <span style="display:inline-flex;align-items:center;gap:7px;font:500 11px/1 'IBM Plex Sans',sans-serif;color:#9d93b5"><span style="width:16px;height:0;border-top:2px dashed #fbbf24"></span>committed capital</span>
+          <div style="flex:1"></div>
+          <sc-for list="{{ statsInline }}" as="s" hint-placeholder-count="4">
+            <div style="text-align:right">
+              <div style="font:500 9.5px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.08em;color:#6b6285;text-transform:uppercase">{{ s.label }}</div>
+              <div style="margin-top:4px;font:600 14px/1 'IBM Plex Mono',monospace;color:{{ s.color }}">{{ s.value }}</div>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+    </sc-if>
+  </section>
+
+  <!-- ============ DAEMON HEALTH STRIP ============ -->
+  <section style="background:#16131f;border:1px solid #2c2640;border-radius:14px;box-shadow:0 12px 32px -16px rgba(0,0,0,0.7);margin-bottom:16px">
+    <header style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 18px 13px;border-bottom:1px solid #2c2640">
+      <h2 style="margin:0;font:600 11px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.13em;text-transform:uppercase;color:#9d93b5">Daemon Health</h2>
+      <div style="display:flex;align-items:center;gap:14px;font:500 10.5px/1 'IBM Plex Sans',sans-serif;color:#9d93b5">
+        <span style="display:inline-flex;align-items:center;gap:5px"><span style="width:7px;height:7px;border-radius:50%;background:#34d399"></span>ok</span>
+        <span style="display:inline-flex;align-items:center;gap:5px"><span style="width:7px;height:7px;border-radius:50%;background:#fbbf24"></span>stale</span>
+        <span style="display:inline-flex;align-items:center;gap:5px"><span style="width:7px;height:7px;border-radius:50%;background:#f87171"></span>error</span>
+      </div>
+    </header>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;padding:18px">
+      <sc-for list="{{ health }}" as="d" hint-placeholder-count="7">
+        <div style="{{ d.cardStyle }}">
+          <div style="display:flex;align-items:center;justify-content:space-between">
+            <span style="font:600 11px/1 'IBM Plex Mono',monospace;letter-spacing:0.06em;color:#ece8f5;text-transform:uppercase">{{ d.agent }}</span>
+            <span style="position:relative;display:inline-flex;width:9px;height:9px">
+              <span style="{{ d.pingStyle }}"></span>
+              <span style="{{ d.dotStyle }}"></span>
+            </span>
+          </div>
+          <div style="margin-top:9px;font:600 12.5px/1 'IBM Plex Sans',sans-serif;color:{{ d.statusColor }}">{{ d.statusLabel }}</div>
+          <div style="margin-top:6px;font:500 10px/1.3 'IBM Plex Mono',monospace;color:#6b6285">beat {{ d.beatAge }} · sig {{ d.sigAge }}</div>
+        </div>
+      </sc-for>
+    </div>
+  </section>
+
+  <!-- ============ TRACKED ITEMS ============ -->
+  <section style="background:#16131f;border:1px solid #2c2640;border-radius:14px;box-shadow:0 12px 32px -16px rgba(0,0,0,0.7);margin-bottom:16px">
+    <header style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 18px 13px;border-bottom:1px solid #2c2640">
+      <h2 style="margin:0;font:600 11px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.13em;text-transform:uppercase;color:#9d93b5">Tracked Items · live signal readings</h2>
+      <div style="display:flex;align-items:center;gap:14px;font:500 10.5px/1 'IBM Plex Sans',sans-serif;color:#9d93b5">
+        <span style="display:inline-flex;align-items:center;gap:5px"><span style="color:#34d399">▲</span>bullish</span>
+        <span style="display:inline-flex;align-items:center;gap:5px"><span style="color:#f87171">▼</span>bearish</span>
+        <span style="display:inline-flex;align-items:center;gap:5px"><span style="color:#9d93b5">●</span>neutral</span>
+      </div>
+    </header>
+    <div style="padding:6px 18px 16px;overflow-x:auto">
+      <div style="min-width:840px">
+        <div style="display:grid;grid-template-columns:minmax(140px,1.3fr) repeat(5,1fr) 96px;gap:10px;padding:10px 6px;border-bottom:1px solid #2c2640">
+          <span style="font:600 9.5px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.1em;color:#6b6285">ITEM</span>
+          <sc-for list="{{ signalCols }}" as="c" hint-placeholder-count="5">
+            <span style="font:600 9.5px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.1em;color:#6b6285;text-transform:uppercase">{{ c }}</span>
+          </sc-for>
+          <span style="font:600 9.5px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.1em;color:#6b6285;text-align:right">ELIGIBLE</span>
+        </div>
+        <sc-for list="{{ items }}" as="it" hint-placeholder-count="8">
+          <div style="display:grid;grid-template-columns:minmax(140px,1.3fr) repeat(5,1fr) 96px;gap:10px;padding:11px 6px;border-bottom:1px solid rgba(44,38,64,0.5);align-items:center">
+            <div>
+              <div style="font:600 13.5px/1.1 'IBM Plex Sans',sans-serif;color:#ece8f5">{{ it.name }}</div>
+              <div style="margin-top:3px;font:500 10px/1 'IBM Plex Mono',monospace;color:#6b6285;letter-spacing:0.03em">{{ it.assetClass }}</div>
+            </div>
+            <sc-for list="{{ it.signals }}" as="sg" hint-placeholder-count="5">
+              <div style="{{ sg.cellStyle }}">
+                <div style="display:flex;align-items:center;gap:6px">
+                  <span style="font-size:11px;line-height:1">{{ sg.arrow }}</span>
+                  <span style="font:600 12.5px/1 'IBM Plex Mono',monospace">{{ sg.conf }}</span>
+                </div>
+                <div style="margin-top:4px;display:flex;align-items:center;gap:5px;font:500 9.5px/1 'IBM Plex Mono',monospace;color:#6b6285">
+                  <span>{{ sg.age }}{{ sg.staleMark }}</span>
+                  <sc-if value="{{ sg.pattern }}" hint-placeholder-val="{{ false }}">
+                    <span style="{{ sg.patternStyle }}">{{ sg.pattern }}</span>
+                  </sc-if>
+                </div>
+              </div>
+            </sc-for>
+            <div style="text-align:right">
+              <span style="{{ it.eligStyle }}">{{ it.eligLabel }}</span>
+            </div>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ EDGE FEED + TRADE LOG ============ -->
+  <div style="display:grid;grid-template-columns:1fr;gap:16px;margin-bottom:16px">
+    <div style="display:grid;grid-template-columns:1fr;gap:16px" data-two-col="1">
+      <!-- EDGE FEED -->
+      <section style="background:#16131f;border:1px solid #2c2640;border-radius:14px;box-shadow:0 12px 32px -16px rgba(0,0,0,0.7);overflow:hidden">
+        <header style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 18px 13px;border-bottom:1px solid #2c2640">
+          <h2 style="margin:0;font:600 11px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.13em;text-transform:uppercase;color:#9d93b5">Combination · edge feed</h2>
+          <span style="{{ feedLiveStyle }}"><span style="{{ feedLiveDot }}"></span>{{ feedLiveLabel }}</span>
+        </header>
+        <div style="display:grid;grid-template-columns:66px minmax(80px,1fr) minmax(120px,1.6fr) minmax(120px,1fr) 54px 104px;gap:10px;padding:9px 16px;border-bottom:1px solid #2c2640;font:600 9px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.09em;color:#6b6285">
+          <span>TIME</span><span>ITEM</span><span>MARKET</span><span>COMBINATION</span><span style="text-align:right">EDGE</span><span style="text-align:right">STATUS</span>
+        </div>
+        <div style="max-height:340px;overflow-y:auto">
+          <sc-for list="{{ feed }}" as="r" hint-placeholder-count="10">
+            <div style="{{ r.rowStyle }}">
+              <span style="font:500 11px/1.3 'IBM Plex Mono',monospace;color:#6b6285">{{ r.time }}</span>
+              <span style="font:600 12px/1.3 'IBM Plex Sans',sans-serif;color:#ece8f5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ r.item }}</span>
+              <span style="font:400 11.5px/1.3 'IBM Plex Sans',sans-serif;color:#9d93b5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ r.question }}</span>
+              <span style="font:500 11px/1.3 'IBM Plex Mono',monospace;color:{{ r.dirColor }};overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ r.dirArrow }} {{ r.combo }}</span>
+              <span style="font:600 12px/1.3 'IBM Plex Mono',monospace;color:#d6cdec;text-align:right">{{ r.edge }}</span>
+              <span style="text-align:right"><span style="{{ r.chipStyle }}">{{ r.chipLabel }}</span></span>
+            </div>
+          </sc-for>
+        </div>
+      </section>
+
+      <!-- TRADE LOG -->
+      <section style="background:#16131f;border:1px solid #2c2640;border-radius:14px;box-shadow:0 12px 32px -16px rgba(0,0,0,0.7);overflow:hidden">
+        <header style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 18px 13px;border-bottom:1px solid #2c2640">
+          <h2 style="margin:0;font:600 11px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.13em;text-transform:uppercase;color:#9d93b5">Trade Log</h2>
+          <span style="font:500 10px/1 'IBM Plex Mono',monospace;color:#6b6285">entry vs mid · slippage in ¢</span>
+        </header>
+        <div style="display:grid;grid-template-columns:60px minmax(80px,1.2fr) 46px 62px 56px 66px 96px;gap:9px;padding:9px 16px;border-bottom:1px solid #2c2640;font:600 9px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.08em;color:#6b6285">
+          <span>TIME</span><span>ITEM</span><span>SIDE</span><span style="text-align:right">BET</span><span style="text-align:right">ENTRY</span><span style="text-align:right">SLIP</span><span style="text-align:right">STATUS</span>
+        </div>
+        <div style="max-height:340px;overflow-y:auto">
+          <sc-if value="{{ tradesEmpty }}" hint-placeholder-val="{{ false }}">
+            <div style="padding:26px 16px;text-align:center;font:400 12.5px/1.5 'IBM Plex Sans',sans-serif;color:#6b6285">No trades yet — daemons are still evaluating.</div>
+          </sc-if>
+          <sc-for list="{{ trades }}" as="t" hint-placeholder-count="6">
+            <div style="{{ t.rowStyle }}">
+              <span style="font:500 11px/1.3 'IBM Plex Mono',monospace;color:#6b6285">{{ t.time }}</span>
+              <div style="overflow:hidden">
+                <div style="font:600 12px/1.2 'IBM Plex Sans',sans-serif;color:#ece8f5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ t.item }}</div>
+                <div style="font:500 9.5px/1.2 'IBM Plex Mono',monospace;color:#6b6285;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ t.combo }}</div>
+              </div>
+              <span style="{{ t.sideStyle }}">{{ t.side }}</span>
+              <span style="font:600 11.5px/1.3 'IBM Plex Mono',monospace;color:#d6cdec;text-align:right">{{ t.bet }}</span>
+              <span style="font:500 11.5px/1.3 'IBM Plex Mono',monospace;color:#9d93b5;text-align:right">{{ t.entry }}</span>
+              <span style="text-align:right"><span style="{{ t.slipStyle }}">{{ t.slip }}</span></span>
+              <span style="text-align:right"><span style="{{ t.statusStyle }}">{{ t.status }}</span></span>
+            </div>
+          </sc-for>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- ============ CALIBRATION ============ -->
+  <section style="background:#16131f;border:1px solid #2c2640;border-radius:14px;box-shadow:0 12px 32px -16px rgba(0,0,0,0.7)">
+    <header style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 18px 13px;border-bottom:1px solid #2c2640">
+      <h2 style="margin:0;font:600 11px/1 'IBM Plex Sans',sans-serif;letter-spacing:0.13em;text-transform:uppercase;color:#9d93b5">Calibration · accuracy per combination</h2>
+      <span style="font:500 10px/1 'IBM Plex Mono',monospace;color:#6b6285">resolved markets only</span>
+    </header>
+    <div style="padding:16px 18px">
+      <sc-if value="{{ calibEmpty }}" hint-placeholder-val="{{ false }}">
+        <div style="padding:22px 8px;text-align:center;font:400 12.5px/1.5 'IBM Plex Sans',sans-serif;color:#6b6285">No resolved markets yet — calibration populates as the resolver settles positions.</div>
+      </sc-if>
+      <sc-for list="{{ calib }}" as="c" hint-placeholder-count="5">
+        <div style="display:grid;grid-template-columns:minmax(160px,1.4fr) 70px 60px minmax(160px,2fr) 56px;gap:14px;align-items:center;padding:11px 4px;border-bottom:1px solid rgba(44,38,64,0.5)">
+          <span style="font:500 12.5px/1.2 'IBM Plex Mono',monospace;color:#ece8f5">{{ c.combo }}</span>
+          <span style="font:500 12px/1 'IBM Plex Mono',monospace;color:#9d93b5;text-align:right">{{ c.total }} res</span>
+          <span style="font:500 12px/1 'IBM Plex Mono',monospace;color:#9d93b5;text-align:right">{{ c.wins }} W</span>
+          <div style="height:9px;border-radius:5px;background:#0c0a14;border:1px solid #2c2640;overflow:hidden"><div style="{{ c.barStyle }}"></div></div>
+          <span style="font:600 14px/1 'IBM Plex Mono',monospace;color:{{ c.accColor }};text-align:right">{{ c.acc }}%</span>
+        </div>
+      </sc-for>
+    </div>
+  </section>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;$preview&quot;:{&quot;width&quot;:1480,&quot;height&quot;:1400}}">
+class Component extends DCLogic {
+  state = {
+    dataState: 'fresh',
+    runState: 'running',
+    confirmClose: false,
+    heroVariant: 'A',
+    win: 'ALL',
+    llm: 'claude',
+    clock: '',
+    ago: 0,
+    widths: {},
+    dispEquity: 0,
+    dispRealized: 0,
+    feed: null,
+    tick: 0,
+  };
+
+  _obs = {};
+  _refs = {};
+  _raf = {};
+  _settle = {};
+
+  // ---------- static config / mock domain data ----------
+  CFG = { edge_threshold: 0.10, confidence_floor: 0.55, max_bet_usd: 25, daily_loss_limit_usd: 100, dry_run: true, has_claude_key: true, has_gemini_key: true };
+
+  SIGNAL_COLS = ['quant', 'sentiment', 'buzz', 'calendar', 'history'];
+
+  ITEMS = [
+    { key:'gold', name:'Gold', ac:'commodity · GC=F', elig:true, r:{ quant:['bullish',0.72,140,true], sentiment:['bullish',0.61,1900,true], buzz:['neutral',0.40,42000,true], calendar:['bearish',0.55,3200,true], history:['bullish',0.58,600,true,'momentum'] } },
+    { key:'silver', name:'Silver', ac:'commodity · SI=F', elig:true, r:{ quant:['bullish',0.68,220,true], sentiment:['bullish',0.58,2400,true], buzz:['bullish',0.44,50000,true], calendar:[null], history:['bullish',0.52,820,true,'momentum'] } },
+    { key:'copper', name:'Copper', ac:'commodity · HG=F', elig:false, r:{ quant:['neutral',0.31,300,true], sentiment:['bearish',0.47,3000,true], buzz:['neutral',0.38,60000,true], calendar:[null], history:['neutral',0.35,900,true,'reversion'] } },
+    { key:'wti', name:'WTI Crude Oil', ac:'commodity · CL=F', elig:true, r:{ quant:['bearish',0.75,90,true], sentiment:['bearish',0.63,1500,true], buzz:['neutral',0.41,38000,true], calendar:['bearish',0.70,2600,true], history:['bearish',0.64,520,true,'momentum'] } },
+    { key:'btc', name:'Bitcoin', ac:'crypto · BTC-USD', elig:true, r:{ quant:['bullish',0.81,60,true], sentiment:['bullish',0.66,1200,true], buzz:['bullish',0.52,20000,true], calendar:[null], history:['bullish',0.60,300,true,'momentum'] } },
+    { key:'chipotle', name:'Chipotle', ac:'equity · CMG', elig:true, r:{ quant:['bearish',0.59,180,true], sentiment:['neutral',0.42,5400,true], buzz:['bearish',0.48,30000,true], calendar:['bullish',0.60,4000,true], history:['bearish',0.50,720,true,'reversion'] } },
+    { key:'starbucks', name:'Starbucks', ac:'equity · SBUX', elig:true, r:{ quant:['bullish',0.55,260,true], sentiment:['bullish',0.50,26000,false], buzz:['neutral',0.39,70000,true], calendar:[null], history:['bullish',0.44,1200,true,'reversion'] } },
+    { key:'nike', name:'Nike', ac:'equity · NKE', elig:false, r:{ quant:['neutral',0.28,340,true], sentiment:['bearish',0.53,4200,true], buzz:['bearish',0.46,33000,true], calendar:[null], history:['bearish',0.48,1000,true,'momentum'] } },
+  ];
+
+  QUESTIONS = {
+    gold:'Gold above $2,700 this week?', silver:'Silver above $34 by Friday?', copper:'Copper above $4.50 in July?',
+    wti:'WTI crude below $65 by Friday?', btc:'Bitcoin above $120k on Jul 5?', chipotle:'Chipotle down after Q2 earnings?',
+    starbucks:'Starbucks above $95 this month?', nike:'Nike below $75 by Friday?'
+  };
+  ITEMNAMES = { gold:'Gold', silver:'Silver', copper:'Copper', wti:'WTI Crude Oil', btc:'Bitcoin', chipotle:'Chipotle', starbucks:'Starbucks', nike:'Nike' };
+  COMBOS = ['quant+sentiment','quant+buzz','quant+history','quant+calendar','quant+sentiment+buzz','quant+sentiment+history','quant+sentiment+calendar','quant+history+calendar','quant+sentiment+buzz+history'];
+  REJECTS = ['disagreement','priced_in','below_edge','below_confidence','not_price_market','calendar_blackout'];
+
+  DAEMONS_FRESH = [
+    { agent:'quant', status:'ok', beat:8, sig:140 }, { agent:'sentiment', status:'ok', beat:22, sig:1900 },
+    { agent:'buzz', status:'stale', beat:40, sig:42000 }, { agent:'calendar', status:'ok', beat:31, sig:3200 },
+    { agent:'history', status:'ok', beat:14, sig:600 }, { agent:'resolver', status:'idle', beat:19, sig:null },
+    { agent:'master', status:'ok', beat:5, sig:120 },
+  ];
+  DAEMONS_LIVE = [
+    { agent:'quant', status:'ok', beat:6, sig:60 }, { agent:'sentiment', status:'ok', beat:18, sig:1200 },
+    { agent:'buzz', status:'stale', beat:44, sig:38000 }, { agent:'calendar', status:'ok', beat:27, sig:2600 },
+    { agent:'history', status:'ok', beat:11, sig:300 }, { agent:'resolver', status:'ok', beat:16, sig:900 },
+    { agent:'master', status:'ok', beat:4, sig:30 },
+  ];
+
+  TRADES_FRESH = [
+    { ago:40, item:'Bitcoin', combo:'quant+sentiment+buzz', side:'YES', bet:18.50, edge:0.14, mkt:0.58, entry:0.591, status:'dry_run' },
+    { ago:120, item:'Gold', combo:'quant+sentiment', side:'YES', bet:12.25, edge:0.11, mkt:0.44, entry:0.446, status:'dry_run' },
+    { ago:260, item:'Chipotle', combo:'quant+buzz', side:'NO', bet:9.75, edge:0.12, mkt:0.51, entry:0.503, status:'dry_run' },
+    { ago:380, item:'WTI Crude Oil', combo:'quant+calendar', side:'NO', bet:6.50, edge:0.10, mkt:0.38, entry:0.392, status:'dry_run' },
+    { ago:520, item:'Silver', combo:'quant+sentiment', side:'YES', bet:8.00, edge:0.10, mkt:0.49, entry:0.498, status:'dry_run' },
+    { ago:900, item:'Starbucks', combo:'quant+sentiment', side:'YES', bet:5.00, edge:0.10, mkt:0.66, entry:null, status:'unfilled' },
+  ];
+  TRADES_LIVE = [
+    { ago:30, item:'Bitcoin', combo:'quant+sentiment+buzz', side:'YES', bet:18.50, edge:0.14, mkt:0.58, entry:0.593, status:'executed' },
+    { ago:200, item:'Gold', combo:'quant+sentiment+history', side:'YES', bet:12.25, edge:0.11, mkt:0.44, entry:0.447, status:'executed' },
+    { ago:500, item:'Chipotle', combo:'quant+buzz', side:'NO', bet:9.75, edge:0.12, mkt:0.51, entry:0.505, status:'executed' },
+    { ago:800, item:'WTI Crude Oil', combo:'quant+calendar', side:'NO', bet:6.50, edge:0.10, mkt:0.38, entry:0.394, status:'executed' },
+    { ago:1100, item:'Silver', combo:'quant+sentiment', side:'YES', bet:10.00, edge:0.11, mkt:0.49, entry:0.497, status:'executed' },
+    { ago:1500, item:'Starbucks', combo:'quant+sentiment', side:'YES', bet:5.00, edge:0.10, mkt:0.66, entry:null, status:'unfilled' },
+    { ago:1900, item:'Bitcoin', combo:'quant+sentiment+history', side:'YES', bet:15.00, edge:0.13, mkt:0.55, entry:0.561, status:'executed' },
+    { ago:2400, item:'Nike', combo:'quant+sentiment', side:'NO', bet:7.00, edge:0.10, mkt:0.43, entry:0.441, status:'executed' },
+  ];
+
+  CALIB_LIVE = [
+    { combo:'quant+sentiment+calendar', total:4, wins:3, acc:75 },
+    { combo:'quant+sentiment', total:14, wins:9, acc:64 },
+    { combo:'quant+sentiment+buzz', total:8, wins:5, acc:63 },
+    { combo:'quant+history', total:7, wins:4, acc:57 },
+    { combo:'quant+calendar', total:6, wins:3, acc:50 },
+    { combo:'quant+buzz', total:5, wins:2, acc:40 },
+  ];
+
+  // ---------- lifecycle ----------
+  componentDidMount() {
+    this._tickClock();
+    this._clockId = setInterval(() => this._tickClock(), 1000);
+    this._pollId = setInterval(() => { this._lastPoll = Date.now(); }, 3000);
+    this._lastPoll = Date.now();
+    this._feedId = setInterval(() => this._pushFeed(), 3800);
+    this.setState({ feed: this._baseFeed(this.state.dataState) });
+    const p = this._portfolio(this.state.dataState);
+    this._animate('dispEquity', p.equity);
+    this._animate('dispRealized', p.realized_pnl);
+  }
+  componentWillUnmount() {
+    clearInterval(this._clockId); clearInterval(this._pollId); clearInterval(this._feedId);
+    Object.values(this._raf).forEach(cancelAnimationFrame);
+    Object.values(this._obs).forEach(o => o && o.ro && o.ro.disconnect());
+  }
+
+  _tickClock() {
+    const now = new Date();
+    const ago = this._lastPoll ? Math.floor((Date.now() - this._lastPoll) / 1000) : 0;
+    this.setState({ clock: now.toLocaleTimeString('en-US', { hour12:false }), ago: Math.max(0, Math.min(ago, 3)) });
+  }
+
+  _animate(key, to, ms = 700) {
+    if (!this._raf) this._raf = {};
+    if (!this._settle) this._settle = {};
+    cancelAnimationFrame(this._raf[key]);
+    const from = this.state[key] || 0;
+    const start = performance.now();
+    const step = (t) => {
+      const k = Math.min(1, (t - start) / ms);
+      const e = 1 - Math.pow(1 - k, 3);
+      this.setState({ [key]: from + (to - from) * e });
+      if (k < 1) this._raf[key] = requestAnimationFrame(step);
+    };
+    this._raf[key] = requestAnimationFrame(step);
+    // guaranteed settle even if rAF is throttled (background tab / capture)
+    clearTimeout(this._settle[key]);
+    this._settle[key] = setTimeout(() => this.setState({ [key]: to }), ms + 90);
+  }
+
+  // ---------- helpers ----------
+  _money(n) { return (n < 0 ? '-' : '') + '$' + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits:2, maximumFractionDigits:2 }); }
+  _signed(n) { return (n >= 0 ? '+' : '-') + '$' + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits:2, maximumFractionDigits:2 }); }
+  _pct(n) { return (n >= 0 ? '+' : '') + n.toFixed(2) + '%'; }
+  _cents(v) { return v == null ? '—' : Math.round(v * 100) + '¢'; }
+  _fmtAge(s) { return s == null ? '—' : s < 60 ? s + 's' : s < 3600 ? Math.round(s/60) + 'm' : Math.round(s/3600) + 'h'; }
+  _dirColor(d) { return d === 'bullish' ? '#34d399' : d === 'bearish' ? '#f87171' : '#9d93b5'; }
+  _dirArrow(d) { return d === 'bullish' ? '▲' : d === 'bearish' ? '▼' : '●'; }
+  _rng(seed) { let s = seed >>> 0; return () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296; }
+
+  _portfolio(ds) {
+    if (ds === 'fresh') return { bankroll:1000, equity:1000, realized_pnl:0, realized_pnl_pct:0, realized_today:0, open_exposure:26.75, available:973.25, committed_today:26.75, trades:60 };
+    return { bankroll:1000, equity:1127.43, realized_pnl:127.43, realized_pnl_pct:12.74, realized_today:34.20, open_exposure:47.00, available:1080.43, committed_today:47.00, trades:186 };
+  }
+
+  _series(ds, win) {
+    const count = { '1D':32, '1W':56, '1M':80, 'ALL':110 }[win] || 90;
+    // equity
+    let equity = [];
+    if (ds === 'fresh') {
+      for (let i = 0; i < count; i++) equity.push({ v: 1000 });
+    } else {
+      const rnd = this._rng(win.length * 131 + 17);
+      let cum = 0; const raw = [];
+      for (let i = 0; i < count; i++) { cum += Math.max(-4.5, (rnd() - 0.40) * 7); raw.push(cum); }
+      let lc = raw[count - 1]; if (lc <= 1) lc = 1;
+      equity = raw.map(c => ({ v: 1000 + (c / lc) * 127.43 }));
+      equity[equity.length - 1].v = 1127.43; equity[0].v = 1000;
+    }
+    // committed
+    const endComm = ds === 'fresh' ? 26.75 : ({ '1D':47, '1W':120, '1M':230, 'ALL':340 }[win] || 340);
+    const rc = this._rng(win.length * 71 + (ds === 'live' ? 9 : 3));
+    let cc = 0; const craw = [];
+    for (let i = 0; i < count; i++) { if (rc() < 0.55) cc += rc() * 3; craw.push(cc); }
+    let cl = craw[count - 1] || 1;
+    const committed = craw.map(c => ({ v: (c / cl) * endComm }));
+    // activity
+    const m = Math.min(count, 26);
+    const ra = this._rng(win.length * 41 + (ds === 'live' ? 5 : 1));
+    const activity = [];
+    for (let i = 0; i < m; i++) {
+      const ev = Math.round(6 + ra() * 32);
+      const fr = ra() < (ds === 'live' ? 0.45 : 0.34) ? Math.round(ra() * (ds === 'live' ? 4 : 3)) : 0;
+      activity.push({ evaluated: ev, fired: Math.min(fr, ev) });
+    }
+    return { equity, committed, activity };
+  }
+
+  // ---------- feed ----------
+  _mkRow(ds, seedRnd, forceNew) {
+    const rnd = seedRnd;
+    const keys = Object.keys(this.QUESTIONS);
+    const key = keys[Math.floor(rnd() * keys.length)];
+    const combo = this.COMBOS[Math.floor(rnd() * this.COMBOS.length)];
+    let dir = rnd() < 0.5 ? 'bullish' : 'bearish';
+    if (rnd() < 0.08) dir = 'neutral';
+    const conf = 0.44 + rnd() * 0.42;
+    const edge = Math.max(0, (conf - 0.4) * (0.3 + rnd() * 0.5));
+    let fired = false, reason;
+    if (dir === 'neutral') reason = 'quant_neutral';
+    else if (rnd() < 0.12) reason = 'not_price_market';
+    else if (conf < 0.55) reason = 'below_confidence';
+    else if (edge < 0.10) reason = 'below_edge';
+    else if (rnd() < 0.16) reason = this.REJECTS[Math.floor(rnd() * this.REJECTS.length)];
+    else { fired = true; reason = 'fired'; }
+    const d = new Date();
+    return { t: d, item: this.ITEMNAMES[key], question: this.QUESTIONS[key], combo, dir, conf, edge: fired ? Math.max(edge, 0.10) : edge, fired, reason, justAdded: !!forceNew, id: Math.random().toString(36).slice(2) };
+  }
+  _baseFeed(ds) {
+    const rnd = this._rng(ds === 'live' ? 900 : 400);
+    const rows = [];
+    for (let i = 0; i < 13; i++) {
+      const r = this._mkRow(ds, rnd, false);
+      r.t = new Date(Date.now() - (i + 1) * 9000 - Math.floor(rnd() * 6000));
+      rows.push(r);
+    }
+    return rows;
+  }
+  _pushFeed() {
+    if (this.state.runState !== 'running') return;
+    const rnd = this._rng((Date.now() & 0xffffff) + this.state.tick);
+    const row = this._mkRow(this.state.dataState, rnd, true);
+    this.setState(s => ({ feed: [row, ...(s.feed || [])].slice(0, 45), tick: s.tick + 1 }));
+    setTimeout(() => {
+      this.setState(s => ({ feed: (s.feed || []).map(r => r.id === row.id ? { ...r, justAdded: false } : r) }));
+    }, 1250);
+  }
+
+  // ---------- setters ----------
+  _setState = (ds) => {
+    if (ds === this.state.dataState) return;
+    const p = this._portfolio(ds);
+    this.setState({ dataState: ds, feed: this._baseFeed(ds) });
+    this._animate('dispEquity', p.equity);
+    this._animate('dispRealized', p.realized_pnl);
+  };
+  _setRun = (r) => { if (r !== this.state.runState) this.setState({ runState: r }); };
+  _askClose = () => this.setState({ confirmClose: true });
+  _cancelClose = () => this.setState({ confirmClose: false });
+  _confirmClose = () => { this.setState({ confirmClose: false }); this._setRun('stopped'); };
+  _setHero = (h) => this.setState({ heroVariant: h });
+  _setWin = (w) => this.setState({ win: w });
+  _setLlm = (l) => { if ((l === 'claude' && this.CFG.has_claude_key) || (l === 'gemini' && this.CFG.has_gemini_key)) this.setState({ llm: l }); };
+
+  // ---------- measured refs ----------
+  refFor(name, fallback) {
+    if (!this._refs[name]) {
+      this._refs[name] = (el) => {
+        const prev = this._obs[name];
+        if (prev && prev.ro) prev.ro.disconnect();
+        if (!el) { this._obs[name] = null; return; }
+        const ro = new ResizeObserver(es => {
+          const w = Math.round(es[0].contentRect.width);
+          if (w && this.state.widths[name] !== w) this.setState(s => ({ widths: { ...s.widths, [name]: w } }));
+        });
+        ro.observe(el); this._obs[name] = { ro };
+        const w = Math.round(el.getBoundingClientRect().width);
+        if (w && this.state.widths[name] !== w) this.setState(s => ({ widths: { ...s.widths, [name]: w } }));
+      };
+      this._refs[name]._fb = fallback;
+    }
+    return this._refs[name];
+  }
+  _w(name, fb) { return this.state.widths[name] || fb; }
+
+  // ---------- chart builders ----------
+  _smooth(pts) {
+    if (pts.length < 2) return pts.length ? `M ${pts[0][0]} ${pts[0][1]}` : '';
+    let d = `M ${pts[0][0]} ${pts[0][1]}`;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = pts[i-1] || pts[i], p1 = pts[i], p2 = pts[i+1], p3 = pts[i+2] || p2;
+      const c1x = p1[0] + (p2[0]-p0[0])/6, c1y = p1[1] + (p2[1]-p0[1])/6;
+      const c2x = p2[0] - (p3[0]-p1[0])/6, c2y = p2[1] - (p3[1]-p1[1])/6;
+      d += ` C ${c1x.toFixed(2)} ${c1y.toFixed(2)} ${c2x.toFixed(2)} ${c2y.toFixed(2)} ${p2[0].toFixed(2)} ${p2[1].toFixed(2)}`;
+    }
+    return d;
+  }
+  _area(points, w, h, id, committed) {
+    const R = React.createElement;
+    if (!points || !points.length || !w) return null;
+    const vals = points.map(p => p.v);
+    let min = Math.min(...vals), max = Math.max(...vals);
+    if (min === max) { min -= (Math.abs(min) * 0.004 + 1); max += (Math.abs(max) * 0.004 + 1); }
+    const pad = (max - min) * 0.16; min -= pad; max += pad;
+    const X = i => points.length < 2 ? w/2 : i/(points.length-1)*w;
+    const Y = v => h - (v - min)/(max - min)*h;
+    const pts = points.map((p,i) => [X(i), Y(p.v)]);
+    const line = this._smooth(pts);
+    const area = line + ` L ${w} ${h} L 0 ${h} Z`;
+    const last = pts[pts.length-1];
+    const kids = [
+      R('defs', { key:'d' },
+        R('linearGradient', { id:id+'f', x1:0, y1:0, x2:0, y2:1 },
+          R('stop', { offset:'0%', stopColor:'#a78bfa', stopOpacity:0.32 }),
+          R('stop', { offset:'55%', stopColor:'#a855f7', stopOpacity:0.10 }),
+          R('stop', { offset:'100%', stopColor:'#f472b6', stopOpacity:0 })),
+        R('linearGradient', { id:id+'s', x1:0, y1:0, x2:1, y2:0 },
+          R('stop', { offset:'0%', stopColor:'#a78bfa' }),
+          R('stop', { offset:'100%', stopColor:'#f472b6' }))),
+      R('path', { key:'a', d:area, fill:`url(#${id}f)` }),
+      R('path', { key:'l', d:line, fill:'none', stroke:`url(#${id}s)`, strokeWidth:2.4, strokeLinecap:'round', strokeLinejoin:'round' }),
+    ];
+    if (committed && committed.length) {
+      const cv = committed.map(p => p.v); let cmin = Math.min(...cv), cmax = Math.max(...cv);
+      if (cmin === cmax) cmax = cmin + 1;
+      const CY = v => h - (v - cmin)/(cmax - cmin)*h*0.68 - h*0.06;
+      const cpts = committed.map((p,i) => [committed.length < 2 ? w/2 : i/(committed.length-1)*w, CY(p.v)]);
+      kids.push(R('path', { key:'cl', d:this._smooth(cpts), fill:'none', stroke:'#fbbf24', strokeOpacity:0.72, strokeWidth:1.7, strokeDasharray:'4 4', strokeLinecap:'round' }));
+    }
+    kids.push(R('circle', { key:'c2', cx:last[0], cy:last[1], r:6, fill:'none', stroke:'#f472b6', strokeOpacity:0.4, strokeWidth:1.5 }));
+    kids.push(R('circle', { key:'c', cx:last[0], cy:last[1], r:3.6, fill:'#f472b6', stroke:'#0c0a14', strokeWidth:2.4 }));
+    return R('svg', { viewBox:`0 0 ${w} ${h}`, width:'100%', height:h, preserveAspectRatio:'none', style:{ display:'block', overflow:'visible' } }, kids);
+  }
+  _bars(activity, w, h) {
+    const R = React.createElement;
+    if (!activity || !activity.length || !w) return null;
+    const n = activity.length, gap = 2.5;
+    const bw = Math.max(2, (w - gap*(n-1))/n);
+    const maxE = Math.max(...activity.map(a => a.evaluated), 1);
+    const kids = [];
+    activity.forEach((a, i) => {
+      const x = i*(bw+gap);
+      const eh = Math.max(1.5, a.evaluated/maxE*h);
+      kids.push(R('rect', { key:'e'+i, x, y:h-eh, width:bw, height:eh, rx:1.5, fill:'#2f2947' }));
+      if (a.fired > 0) { const fh = Math.max(1.5, a.fired/maxE*h); kids.push(R('rect', { key:'f'+i, x, y:h-fh, width:bw, height:fh, rx:1.5, fill:'#a78bfa' })); }
+    });
+    return R('svg', { viewBox:`0 0 ${w} ${h}`, width:'100%', height:h, preserveAspectRatio:'none', style:{ display:'block' } }, kids);
+  }
+
+  // ---------- toggle option builders ----------
+  _seg(base, active) {
+    return { border:'none', cursor:'pointer', fontFamily:"'IBM Plex Mono',monospace", fontWeight:600, fontSize:'11px', padding:base==='big'?'6px 13px':'5px 11px', borderRadius:'6px', transition:'all .15s', background: active ? 'rgba(167,139,250,0.16)' : 'transparent', color: active ? '#a78bfa' : '#9d93b5' };
+  }
+
+  renderVals() {
+    const st = this.state;
+    const ds = st.dataState;
+    const p = this._portfolio(ds);
+    const s = this._series(ds, st.win);
+
+    // config
+    const cfgEdge = this.CFG.edge_threshold.toFixed(2);
+    const cfgConf = this.CFG.confidence_floor.toFixed(2);
+    const cfgMax = '$' + this.CFG.max_bet_usd;
+    const cfgDaily = '$' + this.CFG.daily_loss_limit_usd;
+
+    // LLM toggle
+    const llmOpts = [
+      { key:'claude', label:'Claude', avail:this.CFG.has_claude_key },
+      { key:'gemini', label:'Gemini', avail:this.CFG.has_gemini_key },
+    ].map(o => ({
+      label:o.label,
+      title: o.avail ? (o.key + ' API key detected') : (o.key + ' key not set'),
+      onClick: () => this._setLlm(o.key),
+      style: { position:'relative', zIndex:2, border:'none', cursor:o.avail?'pointer':'not-allowed', background:'transparent', display:'inline-flex', alignItems:'center', gap:'6px', padding:'5px 13px', borderRadius:'7px', fontFamily:"'IBM Plex Sans',sans-serif", fontWeight:600, fontSize:'11.5px', color: st.llm===o.key ? '#0c0a14' : (o.avail ? '#9d93b5' : '#574d70'), transition:'color .2s' },
+      dotStyle: { width:'6px', height:'6px', borderRadius:'50%', background: o.avail ? (st.llm===o.key ? '#0c0a14' : '#34d399') : '#574d70', display:'inline-block' },
+    }));
+    const llmHighlight = { position:'absolute', top:'3px', bottom:'3px', width:'calc(50% - 3px)', left: st.llm==='claude' ? '3px' : 'calc(50%)', borderRadius:'7px', background:'linear-gradient(135deg,#a78bfa,#f472b6)', transition:'left .24s cubic-bezier(.4,0,.2,1)', zIndex:1 };
+
+    // state toggle
+    const stateOpts = [
+      { key:'fresh', label:'FRESH DRY RUN' }, { key:'live', label:'LIVE / MATURE' },
+    ].map(o => ({ label:o.label, onClick:() => this._setState(o.key), style:this._seg('sm', ds===o.key) }));
+    const stateBlurb = ds === 'fresh'
+      ? 'Fresh dry run — equity is honestly flat at bankroll until markets resolve. Liveness comes from the committed-capital line, the activity pulse, and the edge feed.'
+      : 'Mature run — the resolver has settled positions, so realized P/L and the equity curve are populated, and calibration has accuracy per combination.';
+
+    // hero + window toggles
+    const heroOpts = ['A','B','C'].map(h => ({ label:h, onClick:() => this._setHero(h), style:this._seg('sm', st.heroVariant===h) }));
+    const windowOpts = ['1D','1W','1M','ALL'].map(w => ({ label:w, onClick:() => this._setWin(w), style:this._seg('sm', st.win===w) }));
+
+    // agent run control
+    const RUNMETA = {
+      running: { label:'RUNNING', color:'#34d399', tint:'rgba(52,211,153,0.13)', edge:'rgba(52,211,153,0.30)' },
+      paused:  { label:'PAUSED',  color:'#fbbf24', tint:'rgba(251,191,36,0.13)', edge:'rgba(251,191,36,0.30)' },
+      stopped: { label:'STOPPED', color:'#f87171', tint:'rgba(248,113,113,0.13)', edge:'rgba(248,113,113,0.30)' },
+    };
+    const rm = RUNMETA[st.runState];
+    const runLabel = rm.label;
+    const runPillStyle = 'display:inline-flex;align-items:center;gap:7px;padding:6px 11px;border-radius:8px;font:600 10.5px/1 \'IBM Plex Mono\',monospace;letter-spacing:0.08em;background:' + rm.tint + ';color:' + rm.color + ';border:1px solid ' + rm.edge;
+    const runDotStyle = { width:'7px', height:'7px', borderRadius:'50%', background:rm.color, display:'inline-block', animation: st.runState==='running' ? 'pulseDot 2s ease-in-out infinite' : 'none' };
+    const runControls = [
+      { key:'running', label:'Start', icon:'\u25B6', color:'#34d399' },
+      { key:'paused',  label:'Pause', icon:'\u2759\u2759', color:'#fbbf24' },
+    ].map(o => {
+      const active = st.runState === o.key;
+      return {
+        label:o.label, icon:o.icon,
+        onClick: () => this._setRun(o.key),
+        style: 'display:inline-flex;align-items:center;gap:6px;border:none;cursor:pointer;padding:6px 11px;border-radius:7px;font:600 11px/1 \'IBM Plex Sans\',sans-serif;transition:all .15s;background:' + (active ? o.color : 'transparent') + ';color:' + (active ? '#0c0a14' : '#9d93b5'),
+        iconStyle: { fontSize:'9.5px', lineHeight:1, color: active ? '#0c0a14' : o.color },
+      };
+    });
+    // liveness indicator reflects run state
+    const LIVE = {
+      running: { text:'updated ' + st.ago + 's ago', color:'#a78bfa', anim:'livePulse 1.6s ease-in-out infinite' },
+      paused:  { text:'feed paused', color:'#fbbf24', anim:'none' },
+      stopped: { text:'agent stopped', color:'#f87171', anim:'none' },
+    }[st.runState];
+    const liveText = LIVE.text;
+    const liveTextStyle = { display:'flex', alignItems:'center', gap:'5px', justifyContent:'flex-end', marginTop:'3px', font:"500 10px/1 'IBM Plex Mono',monospace", color:LIVE.color };
+    const liveDotStyle = { width:'6px', height:'6px', borderRadius:'50%', background:LIVE.color, animation:LIVE.anim };
+    const feedLiveStyle = { display:'inline-flex', alignItems:'center', gap:'6px', font:"500 10.5px/1 'IBM Plex Mono',monospace", color:LIVE.color };
+    const feedLiveDot = { width:'6px', height:'6px', borderRadius:'50%', background:LIVE.color, animation:LIVE.anim };
+    const feedLiveLabel = st.runState === 'running' ? 'live' : (st.runState === 'paused' ? 'paused' : 'halted');
+
+    // portfolio numbers
+    const up = p.realized_pnl >= 0;
+    const realizedChipStyle = up
+      ? 'background:rgba(52,211,153,0.13);color:#34d399;border:1px solid rgba(52,211,153,0.28)'
+      : 'background:rgba(248,113,113,0.13);color:#f87171;border:1px solid rgba(248,113,113,0.28)';
+    const stats = [
+      { label:'Available', value:this._money(p.available), color:'#ece8f5' },
+      { label:'Open exposure', value:this._money(p.open_exposure), color:'#ece8f5' },
+      { label:'Committed today', value:this._money(p.committed_today), color:'#ece8f5' },
+      { label:'Trades', value:String(p.trades), color:'#ece8f5' },
+    ];
+    const statsInline = stats;
+    const statCards = [
+      { label:'Equity', value:this._money(st.dispEquity), color:'#ece8f5', sub:'bankroll + realized' },
+      { label:'Realized P/L', value:this._signed(p.realized_pnl), color: up?'#34d399':'#f87171', sub:this._pct(p.realized_pnl_pct)+' · pre-fee' },
+      { label:'Available', value:this._money(p.available), color:'#ece8f5', sub:'free to deploy' },
+      { label:'Open exposure', value:this._money(p.open_exposure), color:'#ece8f5', sub:'live committed' },
+      { label:'Committed today', value:this._money(p.committed_today), color:'#ece8f5', sub:this._money(p.realized_today)+' realized today' },
+    ];
+
+    // charts
+    const eqChartA = this._area(s.equity, this._w('eqA', 640), 196, 'eqa');
+    const activityBarsA = this._bars(s.activity, this._w('actA', 300), 48);
+    const eqChartB = this._area(s.equity, this._w('eqB', 560), 180, 'eqb');
+    const commChartB = this._area(s.committed, this._w('commB', 300), 110, 'cmb');
+    const activityBarsB = this._bars(s.activity, this._w('actB', 300), 44);
+    const eqChartC = this._area(s.equity, this._w('eqC', 1160), 230, 'eqc', s.committed);
+    const totEval = s.activity.reduce((a,b)=>a+b.evaluated,0);
+    const totFired = s.activity.reduce((a,b)=>a+b.fired,0);
+    const activitySummary = totFired + ' fired / ' + totEval + ' eval';
+
+    // health
+    const daemons = ds === 'fresh' ? this.DAEMONS_FRESH : this.DAEMONS_LIVE;
+    const health = daemons.map(d => {
+      const state = d.status === 'erroring' ? 'bear' : (d.status === 'stale' ? 'warn' : 'bull');
+      const col = { bull:'#34d399', warn:'#fbbf24', bear:'#f87171' }[state];
+      const healthy = state === 'bull' && d.status !== 'idle';
+      return {
+        agent: d.agent,
+        statusLabel: d.status,
+        statusColor: d.status === 'idle' ? '#9d93b5' : col,
+        beatAge: this._fmtAge(d.beat),
+        sigAge: this._fmtAge(d.sig),
+        cardStyle: 'padding:13px 14px;border-radius:11px;border:1px solid ' + (state==='bull' ? '#2c2640' : (state==='warn' ? 'rgba(251,191,36,0.3)' : 'rgba(248,113,113,0.3)')) + ';background:' + (state==='bull' ? '#1e1a2b' : (state==='warn' ? 'rgba(251,191,36,0.06)' : 'rgba(248,113,113,0.06)')),
+        dotStyle: { position:'relative', width:'9px', height:'9px', borderRadius:'50%', background:col, animation: healthy ? 'pulseDot 2s ease-in-out infinite' : 'none' },
+        pingStyle: healthy ? { position:'absolute', inset:0, borderRadius:'50%', background:col, animation:'ping 2.2s cubic-bezier(0,0,.2,1) infinite' } : { display:'none' },
+      };
+    });
+
+    // items
+    const items = this.ITEMS.map(it => {
+      const signals = this.SIGNAL_COLS.map(type => {
+        const r = it.r[type];
+        if (!r || r[0] == null) {
+          return { arrow:'—', conf:'', age:'', staleMark:'', pattern:false, patternStyle:'', cellStyle:'padding:8px 10px;border-radius:9px;background:#0c0a14;border:1px solid rgba(44,38,64,0.5);opacity:0.5' };
+        }
+        const [dir, conf, age, fresh, pattern] = r;
+        const col = this._dirColor(dir);
+        const stale = !fresh;
+        return {
+          arrow: this._dirArrow(dir),
+          conf: conf.toFixed(2),
+          age: this._fmtAge(age),
+          staleMark: stale ? ' ✗' : '',
+          pattern: pattern || false,
+          patternStyle: 'padding:1px 5px;border-radius:4px;font:600 8.5px/1.3 \'IBM Plex Sans\',sans-serif;letter-spacing:0.03em;text-transform:uppercase;background:rgba(192,132,252,0.14);color:#c4b5fd;border:1px solid rgba(192,132,252,0.24)',
+          cellStyle: 'padding:8px 10px;border-radius:9px;background:' + (stale ? 'rgba(12,10,20,0.6)' : 'rgba(30,26,43,0.7)') + ';border:1px solid ' + (stale ? 'rgba(251,191,36,0.24)' : 'rgba(44,38,64,0.7)') + ';color:' + col + ';opacity:' + (stale ? '0.66' : '1'),
+        };
+      });
+      return {
+        name: it.name, assetClass: it.ac, signals,
+        eligLabel: it.elig ? '● ELIGIBLE' : '○ no',
+        eligStyle: it.elig
+          ? 'display:inline-block;padding:5px 10px;border-radius:8px;font:600 10.5px/1 \'IBM Plex Mono\',monospace;background:rgba(52,211,153,0.13);color:#34d399;border:1px solid rgba(52,211,153,0.28)'
+          : 'display:inline-block;padding:5px 10px;border-radius:8px;font:600 10.5px/1 \'IBM Plex Mono\',monospace;background:rgba(138,160,191,0.08);color:#6b6285;border:1px solid rgba(44,38,64,0.7)',
+      };
+    });
+
+    // feed
+    const feedRaw = st.feed || this._baseFeed(ds);
+    const reasonLabel = { fired:'FIRED', disagreement:'disagree', priced_in:'priced in', below_edge:'below edge', below_confidence:'below conf', not_price_market:'not price mkt', calendar_blackout:'blackout', quant_neutral:'quant flat' };
+    const feed = feedRaw.map(r => {
+      let chipStyle;
+      if (r.fired) chipStyle = 'display:inline-block;padding:3px 9px;border-radius:6px;font:600 10px/1.3 \'IBM Plex Mono\',monospace;letter-spacing:0.04em;background:rgba(52,211,153,0.15);color:#34d399;border:1px solid rgba(52,211,153,0.32)';
+      else if (r.reason === 'not_price_market') chipStyle = 'display:inline-block;padding:3px 9px;border-radius:6px;font:600 9.5px/1.3 \'IBM Plex Mono\',monospace;background:rgba(192,132,252,0.12);color:#c4b5fd;border:1px solid rgba(192,132,252,0.24)';
+      else if (r.reason === 'calendar_blackout' || r.reason === 'disagreement') chipStyle = 'display:inline-block;padding:3px 9px;border-radius:6px;font:600 9.5px/1.3 \'IBM Plex Mono\',monospace;background:rgba(251,191,36,0.10);color:#fbbf24;border:1px solid rgba(251,191,36,0.24)';
+      else chipStyle = 'display:inline-block;padding:3px 9px;border-radius:6px;font:600 9.5px/1.3 \'IBM Plex Mono\',monospace;background:rgba(138,160,191,0.08);color:#9d93b5;border:1px solid rgba(44,38,64,0.7)';
+      const rowBase = 'display:grid;grid-template-columns:66px minmax(80px,1fr) minmax(120px,1.6fr) minmax(120px,1fr) 54px 104px;gap:10px;align-items:center;padding:9px 16px;border-bottom:1px solid rgba(44,38,64,0.5)';
+      return {
+        id: r.id,
+        time: r.t.toLocaleTimeString('en-US', { hour12:false }),
+        item: r.item, question: r.question, combo: r.combo,
+        dirArrow: this._dirArrow(r.dir), dirColor: this._dirColor(r.dir),
+        edge: r.edge.toFixed(2),
+        chipLabel: reasonLabel[r.reason] || r.reason,
+        chipStyle,
+        rowStyle: rowBase + (r.justAdded ? ';animation:flashRow 1.15s ease-out' : ''),
+      };
+    });
+
+    // trades
+    const tradesRaw = ds === 'fresh' ? this.TRADES_FRESH : this.TRADES_LIVE;
+    const now = Date.now();
+    const trades = tradesRaw.map(t => {
+      const slipC = t.entry == null ? null : (t.entry - t.mkt) * 100;
+      let slipStyle, slip;
+      if (slipC == null) { slip = '—'; slipStyle = 'display:inline-block;font:500 11px/1 \'IBM Plex Mono\',monospace;color:#6b6285'; }
+      else if (slipC > 0.05) { slip = '+' + slipC.toFixed(1) + '¢'; slipStyle = 'display:inline-block;padding:2px 6px;border-radius:5px;font:600 10.5px/1 \'IBM Plex Mono\',monospace;background:rgba(248,113,113,0.12);color:#f87171'; }
+      else { slip = (slipC >= 0 ? '+' : '') + slipC.toFixed(1) + '¢'; slipStyle = 'display:inline-block;padding:2px 6px;border-radius:5px;font:600 10.5px/1 \'IBM Plex Mono\',monospace;background:rgba(52,211,153,0.10);color:#34d399'; }
+      const statusMap = {
+        executed: 'background:rgba(167,139,250,0.12);color:#a78bfa;border:1px solid rgba(167,139,250,0.26)',
+        dry_run: 'background:rgba(138,160,191,0.08);color:#9d93b5;border:1px solid rgba(44,38,64,0.7)',
+        unfilled: 'background:rgba(251,191,36,0.09);color:#fbbf24;border:1px solid rgba(251,191,36,0.22)',
+        error: 'background:rgba(248,113,113,0.12);color:#f87171;border:1px solid rgba(248,113,113,0.26)',
+      };
+      const sideBull = t.side === 'YES';
+      return {
+        time: new Date(now - t.ago*1000).toLocaleTimeString('en-US', { hour12:false }),
+        item: t.item, combo: t.combo, side: t.side,
+        bet: this._money(t.bet), entry: this._cents(t.entry), slip, slipStyle,
+        status: t.status,
+        sideStyle: 'display:inline-block;padding:3px 8px;border-radius:6px;font:600 10.5px/1 \'IBM Plex Mono\',monospace;text-align:center;background:' + (sideBull?'rgba(52,211,153,0.12)':'rgba(248,113,113,0.12)') + ';color:' + (sideBull?'#34d399':'#f87171'),
+        statusStyle: 'display:inline-block;padding:3px 8px;border-radius:6px;font:600 9.5px/1 \'IBM Plex Mono\',monospace;letter-spacing:0.02em;' + (statusMap[t.status] || statusMap.dry_run),
+        rowStyle: 'display:grid;grid-template-columns:60px minmax(80px,1.2fr) 46px 62px 56px 66px 96px;gap:9px;align-items:center;padding:9px 16px;border-bottom:1px solid rgba(44,38,64,0.5)',
+      };
+    });
+    const tradesEmpty = trades.length === 0;
+
+    // calibration
+    const calibRaw = ds === 'fresh' ? [] : this.CALIB_LIVE;
+    const calib = calibRaw.map(c => {
+      const col = c.acc >= 60 ? '#34d399' : (c.acc >= 50 ? '#9d93b5' : '#f87171');
+      return {
+        combo: c.combo, total: c.total, wins: c.wins, acc: c.acc, accColor: col,
+        barStyle: 'height:100%;width:' + c.acc + '%;background:' + col + ';opacity:0.85;border-radius:5px',
+      };
+    });
+    const calibEmpty = calib.length === 0;
+
+    return {
+      cfgEdge, cfgConf, cfgMax, cfgDaily, isDry: this.CFG.dry_run,
+      llmOpts, llmHighlight,
+      clock: st.clock, liveAgo: 'updated ' + st.ago + 's ago',
+      liveText, liveTextStyle, liveDotStyle,
+      runLabel, runPillStyle, runDotStyle, runControls,
+      showConfirm: st.confirmClose, askClose: this._askClose, cancelClose: this._cancelClose, confirmClose: this._confirmClose,
+      feedLiveStyle, feedLiveDot, feedLiveLabel,
+      stateOpts, stateBlurb,
+      heroOpts, windowOpts,
+      heroA: st.heroVariant === 'A', heroB: st.heroVariant === 'B', heroC: st.heroVariant === 'C',
+      eqDisplay: this._money(st.dispEquity),
+      realizedStr: this._signed(p.realized_pnl), realizedPct: this._pct(p.realized_pnl_pct),
+      realizedArrow: up ? '▲' : '▼', realizedChipStyle,
+      stats, statsInline, statCards,
+      refEqA: this.refFor('eqA'), refActA: this.refFor('actA'),
+      refEqB: this.refFor('eqB'), refCommB: this.refFor('commB'), refActB: this.refFor('actB'),
+      refEqC: this.refFor('eqC'),
+      eqChartA, activityBarsA, eqChartB, commChartB, activityBarsB, eqChartC,
+      activitySummary,
+      health,
+      signalCols: this.SIGNAL_COLS, items,
+      feed,
+      trades, tradesEmpty,
+      calib, calibEmpty,
+    };
+  }
+}
+</script>
+</body>
+</html>
