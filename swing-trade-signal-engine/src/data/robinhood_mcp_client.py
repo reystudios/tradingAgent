@@ -15,13 +15,16 @@ import re
 import sys
 import uuid
 from contextlib import AsyncExitStack
-from typing import Any, Dict, Iterable, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 # Add path so imports work relative to src
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from agents.head_agent import MarketSnapshot, TradePlan, TradeBias
+
+if TYPE_CHECKING:
+    from agents.options_agent import OptionsTradePlan
 
 
 class RobinhoodMCPClient:
@@ -87,6 +90,21 @@ class RobinhoodMCPClient:
         self.tools = []
         self.account_number = None
 
+    async def call_tool(self, name: str, args: Dict[str, Any]) -> Any:
+        """
+        Call an MCP tool by name through the active session.
+
+        `self.session` is typed Optional (it's None until connect() runs), which is
+        correct — but every caller previously reached into `self.session.call_tool(...)`
+        directly, so a static type checker couldn't prove it was non-None at any of those
+        ~20 call sites, even though connect() always runs first via `async with`. This is
+        the single narrowing point: raises a clear error if called before connecting,
+        instead of a static warning at every call site.
+        """
+        if self.session is None:
+            raise RuntimeError(f"Cannot call tool '{name}': not connected. Call connect() first.")
+        return await self.session.call_tool(name, args)
+
     def get_tool_by_name(self, name: str) -> Optional[Any]:
         """Find a cached tool by its exact name."""
         for tool in self.tools:
@@ -109,7 +127,7 @@ class RobinhoodMCPClient:
             return
 
         try:
-            result = await self.session.call_tool("get_accounts", {})
+            result = await self.call_tool("get_accounts", {})
             text_content = result.content[0].text
             accounts_data = json.loads(text_content)
             
@@ -138,19 +156,26 @@ class RobinhoodMCPClient:
         """
         Fetch market data for the tickers from the MCP server, download historical bars
         from Yahoo Finance, calculate indicators, and build MarketSnapshots.
+
+        A ticker that can't be quoted or has no usable historical data is skipped
+        entirely rather than filled in with placeholder data. A fabricated snapshot
+        can look deterministically "bullish" enough to pass the screener and produce
+        a trade signal built on numbers that were never real — a real risk once
+        ticker discovery started surfacing symbols Robinhood can't quote, not just
+        the hand-verified curated list.
         """
         quote_tool = self.get_tool_by_name("get_equity_quotes")
         if not quote_tool:
-            print("Warning: get_equity_quotes tool not found on the MCP server. Creating mock snapshots.", file=sys.stderr)
-            return [self._create_mock_snapshot(t) for t in tickers]
+            print("Warning: get_equity_quotes tool not found on the MCP server. No snapshots available.", file=sys.stderr)
+            return []
 
         ticker_list = list(tickers)
         try:
             print(f"Calling get_equity_quotes for: {ticker_list}...")
-            result = await self.session.call_tool("get_equity_quotes", {"symbols": ticker_list})
+            result = await self.call_tool("get_equity_quotes", {"symbols": ticker_list})
             text_content = result.content[0].text
             quotes_data = json.loads(text_content)
-            
+
             results_list = quotes_data.get("data", {}).get("results", [])
             results_by_symbol = {}
             for item in results_list:
@@ -161,18 +186,21 @@ class RobinhoodMCPClient:
             # Fetch SPY historical data once for relative strength
             import yfinance as yf
             from indicators.calculations import calculate_indicators, calculate_relative_strength
-            
+
             print("Fetching historical data for SPY...")
             spy_df = yf.Ticker("SPY").history(period="1y")
+        except Exception as e:
+            print(f"Error fetching quotes / SPY baseline: {e}", file=sys.stderr)
+            return []
 
-            snapshots = []
-            for ticker in ticker_list:
-                item = results_by_symbol.get(ticker)
-                if not item:
-                    print(f"No quote returned for ticker: {ticker}. Creating mock snapshot.", file=sys.stderr)
-                    snapshots.append(self._create_mock_snapshot(ticker))
-                    continue
+        snapshots = []
+        for ticker in ticker_list:
+            item = results_by_symbol.get(ticker)
+            if not item:
+                print(f"No quote returned for ticker: {ticker}. Skipping.", file=sys.stderr)
+                continue
 
+            try:
                 # Fetch real-time price from quote
                 quote = item.get("quote", {})
                 last_trade_str = quote.get("last_trade_price")
@@ -180,21 +208,25 @@ class RobinhoodMCPClient:
                 time_reg = quote.get("venue_last_trade_time", "")
                 time_non_reg = quote.get("venue_last_non_reg_trade_time", "")
 
-                price = 100.0
+                price = None
                 if last_trade_str and last_non_reg_str:
-                    if time_non_reg > time_reg:
-                        price = float(last_non_reg_str)
-                    else:
-                        price = float(last_trade_str)
+                    price = float(last_non_reg_str) if time_non_reg > time_reg else float(last_trade_str)
                 elif last_trade_str:
                     price = float(last_trade_str)
                 elif last_non_reg_str:
                     price = float(last_non_reg_str)
 
+                if price is None:
+                    print(f"No usable price in quote for {ticker}. Skipping.", file=sys.stderr)
+                    continue
+
                 # Fetch historical data for the ticker
                 print(f"Fetching historical data for {ticker}...")
                 ticker_df = yf.Ticker(ticker).history(period="1y")
-                
+                if ticker_df is None or ticker_df.empty:
+                    print(f"No historical data available for {ticker}. Skipping.", file=sys.stderr)
+                    continue
+
                 # Compute indicators using calculations module
                 indicators = calculate_indicators(ticker_df)
                 rel_strength = calculate_relative_strength(ticker_df, spy_df)
@@ -203,8 +235,14 @@ class RobinhoodMCPClient:
                 snapshot = MarketSnapshot(
                     ticker=ticker,
                     current_price=price,
-                    average_volume=indicators["average_volume"] or 1_000_000,
-                    atr_percent=indicators["atr_percent"] or 4.5,
+                    average_volume=(
+                        int(indicators["average_volume"])
+                        if indicators["average_volume"] is not None
+                        else 1_000_000
+                    ),
+                    atr_percent=(
+                        indicators["atr_percent"] if indicators["atr_percent"] is not None else 4.5
+                    ),
                     sma_20=indicators["sma_20"],
                     sma_50=indicators["sma_50"],
                     sma_200=indicators["sma_200"],
@@ -214,12 +252,11 @@ class RobinhoodMCPClient:
                     catalyst_note="Calculated using real-time Robinhood quotes and Yahoo Finance historical data."
                 )
                 snapshots.append(snapshot)
-                
-            return snapshots
+            except Exception as e:
+                print(f"Error building snapshot for {ticker}: {e}. Skipping.", file=sys.stderr)
+                continue
 
-        except Exception as e:
-            print(f"Error fetching quotes and calculating indicators: {e}", file=sys.stderr)
-            return [self._create_mock_snapshot(t) for t in tickers]
+        return snapshots
 
     async def execute_trade(self, plan: TradePlan) -> Dict[str, Any]:
         """
@@ -253,7 +290,7 @@ class RobinhoodMCPClient:
             # Create a copy without ref_id since the review tool rejects additional properties
             review_args = order_args.copy()
             review_args.pop("ref_id", None)
-            review_result = await self.session.call_tool("review_equity_order", review_args)
+            review_result = await self.call_tool("review_equity_order", review_args)
             print("Order Review Result:")
             print(review_result.content[0].text)
         except Exception as e:
@@ -263,7 +300,7 @@ class RobinhoodMCPClient:
         # 2. Place the live order
         print(f"Submitting live equity limit order for {plan.ticker}...")
         try:
-            place_result = await self.session.call_tool("place_equity_order", order_args)
+            place_result = await self.call_tool("place_equity_order", order_args)
             text_response = place_result.content[0].text
             print("Order Placement Result:")
             print(text_response)
@@ -274,44 +311,186 @@ class RobinhoodMCPClient:
                     return {"status": "success", "response": text_response}
                 return {"status": "failed", "error": text_response}
             except Exception:
-                # Fallback check if response is not valid JSON
+                # Fallback check if response is not valid JSON — an unparseable body is
+                # not evidence of success, so this must not default to "success".
                 if "API error" in text_response or '"detail"' in text_response:
                     return {"status": "failed", "error": text_response}
-                return {"status": "success", "response": text_response}
+                return {
+                    "status": "unknown",
+                    "error": f"Non-JSON response, unable to confirm order status: {text_response}",
+                }
         except Exception as e:
             print(f"Live order placement failed: {e}", file=sys.stderr)
             return {"status": "failed", "error": f"Order placement failed: {e}"}
 
-    async def get_buying_power(self) -> float:
-        """Query the user's available buying power from the portfolio."""
-        if not self.account_number:
-            return 1000.00
+    async def get_option_chain(self, ticker: str, expiration: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Fetch the live options chain for a ticker via the get_option_chains MCP tool."""
+        chain_tool = self.get_tool_by_name("get_option_chains")
+        if not chain_tool:
+            print("Warning: get_option_chains tool not found on the MCP server.", file=sys.stderr)
+            return []
+
+        args: Dict[str, Any] = {"symbol": ticker}
+        if expiration:
+            args["expiration_date"] = expiration
+
         try:
-            result = await self.session.call_tool("get_portfolio", {"account_number": self.account_number})
+            result = await self.call_tool("get_option_chains", args)
+            data = json.loads(result.content[0].text)
+            return data.get("data", {}).get("results", []) or data.get("data", {}).get("chains", []) or []
+        except Exception as e:
+            print(f"Error fetching option chain for {ticker}: {e}", file=sys.stderr)
+            return []
+
+    async def get_option_positions(self) -> List[Dict[str, Any]]:
+        """Fetch current open options positions on the agentic-allowed account."""
+        if not self.account_number:
+            return []
+        try:
+            result = await self.call_tool(
+                "get_option_positions", {"account_number": self.account_number}
+            )
+            data = json.loads(result.content[0].text)
+            return data.get("data", {}).get("positions", []) or []
+        except Exception as e:
+            print(f"Error fetching option positions: {e}", file=sys.stderr)
+            return []
+
+    async def _resolve_option_id(self, ticker: str, expiration: str, strike: float, option_type: str) -> str:
+        """
+        Look up the Robinhood option instrument UUID for a specific contract.
+
+        Robinhood's order-placement tools identify a contract by `option_id`
+        (an instrument UUID), not by symbol/strike/expiration fields directly —
+        confirmed against the live get_option_instruments/place_option_order tool
+        schemas. OptionsTradePlan only carries ticker/strike/expiration/type
+        (yfinance, the dry-run chain source, has no concept of Robinhood's
+        instrument IDs), so this resolves the id at execution time, live-only.
+        """
+        instruments_tool = self.get_tool_by_name("get_option_instruments")
+        if not instruments_tool:
+            raise RuntimeError("get_option_instruments tool is missing from the MCP server.")
+
+        result = await self.call_tool(
+            "get_option_instruments",
+            {
+                "chain_symbol": ticker,
+                "expiration_dates": expiration,
+                "strike_price": f"{strike:.4f}",
+                "type": option_type,
+            },
+        )
+        data = json.loads(result.content[0].text)
+        instruments = data.get("data", {}).get("results", []) or []
+        if not instruments:
+            raise RuntimeError(
+                f"No option instrument found for {ticker} {expiration} ${strike} {option_type}."
+            )
+        return instruments[0]["id"]
+
+    async def execute_option_trade(self, plan: "OptionsTradePlan") -> Dict[str, Any]:
+        """
+        Execute an automated options order on Robinhood using the MCP server tools.
+        Mirrors execute_trade()'s review-then-place pattern. `plan.action` maps
+        directly to Robinhood's opening/closing order semantics — v1 only ever
+        generates "sell_to_open" plans (the wheel's opening legs); "buy_to_close"
+        is supported here so future roll/early-exit logic is not a breaking change.
+        """
+        if not self.account_number:
+            raise RuntimeError("Cannot execute option trade: No agentic-allowed account available.")
+
+        review_tool = self.get_tool_by_name("review_option_order")
+        place_tool = self.get_tool_by_name("place_option_order")
+
+        if not review_tool or not place_tool:
+            raise RuntimeError("Required option order placement tools are missing from the MCP server.")
+
+        try:
+            option_id = await self._resolve_option_id(plan.ticker, plan.expiration, plan.strike, plan.option_type)
+        except Exception as e:
+            print(f"Failed to resolve option instrument id: {e}", file=sys.stderr)
+            return {"status": "failed", "error": f"Instrument lookup failed: {e}"}
+
+        side = "sell" if plan.action == "sell_to_open" else "buy"
+        position_effect = "open" if plan.action == "sell_to_open" else "close"
+        leg = {"option_id": option_id, "side": side, "position_effect": position_effect}
+
+        print(
+            f"Reviewing option order: {plan.action.upper()} {plan.contracts}x {plan.ticker} "
+            f"{plan.expiration} ${plan.strike} {plan.option_type} at limit ${plan.limit_price:.2f}..."
+        )
+        try:
+            review_args = {
+                "account_number": self.account_number,
+                "legs": [leg],
+                "quantity": str(plan.contracts),
+                "price": f"{plan.limit_price:.2f}",
+                "type": "limit",
+                "time_in_force": "gtc",
+                "chain_symbol": plan.ticker,
+                "underlying_type": "equity",
+            }
+            review_result = await self.call_tool("review_option_order", review_args)
+            print("Option Order Review Result:")
+            print(review_result.content[0].text)
+        except Exception as e:
+            print(f"Pre-trade option order review failed: {e}", file=sys.stderr)
+            return {"status": "failed", "error": f"Review failed: {e}"}
+
+        print(f"Submitting live option order for {plan.ticker}...")
+        order_args = {
+            "account_number": self.account_number,
+            "legs": [leg],
+            "quantity": str(plan.contracts),
+            "price": f"{plan.limit_price:.2f}",
+            "type": "limit",
+            "time_in_force": "gtc",
+            "ref_id": str(uuid.uuid4()),
+        }
+        try:
+            place_result = await self.call_tool("place_option_order", order_args)
+            text_response = place_result.content[0].text
+            print("Option Order Placement Result:")
+            print(text_response)
+            try:
+                resp_json = json.loads(text_response)
+                if "data" in resp_json and "order" in resp_json["data"]:
+                    return {"status": "success", "response": text_response}
+                return {"status": "failed", "error": text_response}
+            except Exception:
+                if "API error" in text_response or '"detail"' in text_response:
+                    return {"status": "failed", "error": text_response}
+                return {
+                    "status": "unknown",
+                    "error": f"Non-JSON response, unable to confirm order status: {text_response}",
+                }
+        except Exception as e:
+            print(f"Live option order placement failed: {e}", file=sys.stderr)
+            return {"status": "failed", "error": f"Option order placement failed: {e}"}
+
+    async def get_buying_power(self) -> float:
+        """
+        Query the user's available buying power from the portfolio.
+
+        Raises rather than returning a fabricated fallback figure — a fake buying
+        power (e.g. a placeholder far larger than the real balance) would feed
+        directly into position sizing, potentially producing an order sized against
+        money that isn't really there. Better to abort the run loudly than trade on
+        a number that was never real.
+        """
+        if not self.account_number:
+            raise RuntimeError("Cannot fetch buying power: no agentic-allowed account selected.")
+        try:
+            result = await self.call_tool("get_portfolio", {"account_number": self.account_number})
             text_content = result.content[0].text
             portfolio_data = json.loads(text_content)
-            bp_str = portfolio_data.get("data", {}).get("buying_power", {}).get("buying_power", "1000.00")
-            return float(bp_str)
+            bp_raw = portfolio_data.get("data", {}).get("buying_power", {}).get("buying_power")
+            if bp_raw is None:
+                raise ValueError("Portfolio response did not include a buying_power figure.")
+            return float(bp_raw)
         except Exception as e:
             print(f"Error fetching buying power: {e}", file=sys.stderr)
-            return 1000.00
-
-    def _create_mock_snapshot(self, ticker: str) -> MarketSnapshot:
-        """Create a default mock snapshot when tool call fails or is unavailable."""
-        print(f"Creating fallback mock snapshot for {ticker}...")
-        return MarketSnapshot(
-            ticker=ticker,
-            current_price=150.00,
-            average_volume=2_000_000,
-            atr_percent=4.5,
-            sma_20=147.00,
-            sma_50=145.00,
-            sma_200=138.00,
-            rsi=52,
-            relative_strength_vs_spy=1.2,
-            latest_volume=2_200_000,
-            catalyst_note="Simulated fallback snapshot."
-        )
+            raise
 
 
 async def main() -> None:

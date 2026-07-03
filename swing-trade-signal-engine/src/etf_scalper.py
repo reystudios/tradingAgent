@@ -26,7 +26,9 @@ import yfinance as yf
 # Add path so imports work relative to src
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from agents.head_agent import TradePlan, TradeBias
+from config import ROBINHOOD_MCP_URL
 from data.robinhood_mcp_client import RobinhoodMCPClient
+from execution.order_gateway import OrderGateway, TradingMode
 
 
 def calculate_rsi(df: pd.DataFrame, period: int = 14) -> Optional[float]:
@@ -41,10 +43,10 @@ def calculate_rsi(df: pd.DataFrame, period: int = 14) -> Optional[float]:
     avg_gain = gain.rolling(window=period, min_periods=period).mean()
     avg_loss = loss.rolling(window=period, min_periods=period).mean()
     
-    avg_gain_values = avg_gain.values.copy()
-    avg_loss_values = avg_loss.values.copy()
-    gain_values = gain.values
-    loss_values = loss.values
+    avg_gain_values = avg_gain.to_numpy(dtype=float, copy=True)
+    avg_loss_values = avg_loss.to_numpy(dtype=float, copy=True)
+    gain_values = gain.to_numpy(dtype=float)
+    loss_values = loss.to_numpy(dtype=float)
     
     for i in range(period, len(df)):
         if not np.isnan(avg_gain_values[i - 1]):
@@ -63,10 +65,11 @@ def calculate_daily_vwap(df: pd.DataFrame) -> Optional[float]:
     # Convert index to US/Eastern timezone to isolate today's sessions accurately
     est = pytz.timezone("US/Eastern")
     df_est = df.copy()
-    df_est.index = df_est.index.tz_convert(est)
-    
+    est_index = pd.DatetimeIndex(df_est.index).tz_convert(est)
+    df_est.index = est_index
+
     today_date = pd.Timestamp.now(tz=est).date()
-    today_df = df_est[df_est.index.date == today_date]
+    today_df = df_est[est_index.date == today_date]
     
     if len(today_df) == 0:
         # Fallback to last N rows if today's bars haven't started yet (e.g. pre-market)
@@ -92,7 +95,6 @@ async def run_scalper(
     print(f"Risk Amount Per Trade: ${risk_amount:.2f}")
     print(f"Profit Target: {profit_target_percent}%")
     print(f"Stop Loss: {stop_loss_percent}%")
-    print(f"Mode: {'DRY RUN (No execution)' if dry_run else 'LIVE EXECUTION'}")
     print("=" * 80)
 
     # 1. Fetch market indicators for broader index filter (SPY)
@@ -111,15 +113,19 @@ async def run_scalper(
         spy_passed = True
         print(f"Error fetching SPY market filter: {e}. Defaulting to PASSED.")
 
-    async with RobinhoodMCPClient() as client:
+    async with RobinhoodMCPClient(server_url=ROBINHOOD_MCP_URL) as client:
         if not client.account_number:
             print("CRITICAL ERROR: No active agentic account found.")
             return
 
+        gateway = OrderGateway(client, mode=TradingMode.DRY_RUN if dry_run else None)
+        dry_run = gateway.mode is TradingMode.DRY_RUN  # single source of truth from here on
+        print(f"Mode: {'DRY RUN (No execution)' if dry_run else 'LIVE EXECUTION'}")
+
         # 2. Fetch current positions
         print("\n[Step 1] Fetching active positions...")
         try:
-            positions_res = await client.session.call_tool(
+            positions_res = await client.call_tool(
                 "get_equity_positions", {"account_number": client.account_number}
             )
             positions_data = json.loads(positions_res.content[0].text)
@@ -148,7 +154,7 @@ async def run_scalper(
         # 3. Fetch active orders
         print("\n[Step 2] Fetching active orders...")
         try:
-            orders_res = await client.session.call_tool(
+            orders_res = await client.call_tool(
                 "get_equity_orders", {"account_number": client.account_number}
             )
             orders_data = json.loads(orders_res.content[0].text)
@@ -219,7 +225,7 @@ async def run_scalper(
                         order_id = sells_by_symbol[symbol]["id"]
                         print(f"  -> Cancelling open target sell order {order_id}...")
                         try:
-                            await client.session.call_tool("cancel_equity_order", {
+                            await client.call_tool("cancel_equity_order", {
                                 "account_number": client.account_number,
                                 "order_id": order_id
                             })
@@ -246,7 +252,7 @@ async def run_scalper(
                         invalidation=""
                     )
                     try:
-                        res = await client.execute_trade(plan)
+                        res = await gateway.place_equity_order(plan)
                         if res.get("status") == "success":
                             print(f"SUCCESS: Stop-loss executed. Placed marketable limit sell order for {total_shares} shares of {symbol} at ${exit_price:.2f}")
                             active_positions.pop(symbol, None)
@@ -270,7 +276,7 @@ async def run_scalper(
                             print("  [DRY RUN] Would cancel and replace mismatch order.")
                             continue
                         try:
-                            await client.session.call_tool("cancel_equity_order", {
+                            await client.call_tool("cancel_equity_order", {
                                 "account_number": client.account_number,
                                 "order_id": sell_info["id"]
                             })
@@ -301,7 +307,7 @@ async def run_scalper(
                         invalidation=""
                     )
                     try:
-                        res = await client.execute_trade(plan)
+                        res = await gateway.place_equity_order(plan)
                         if res.get("status") == "success":
                             print(f"SUCCESS: Placed take-profit sell limit order for {available_shares} shares of {symbol} at ${target_price:.2f}")
                         else:
@@ -381,7 +387,7 @@ async def run_scalper(
                         invalidation=""
                     )
                     try:
-                        res = await client.execute_trade(plan)
+                        res = await gateway.place_equity_order(plan)
                         if res.get("status") == "success":
                             print(f"SUCCESS: Placed buy limit order for {shares} shares of {symbol} at ${buy_price:.2f}")
                             buying_power -= (shares * buy_price)

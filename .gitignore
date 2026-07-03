@@ -1,0 +1,12 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+.env
+.DS_Store
+.vscode/
+launchd_plists/
+# Everything in output/ is runtime-generated (reports, per-run logs, the
+# orchestrator log, launchd's stdout/stderr catch-alls, the kill-switch file)
+# — none of it is source, so none of it belongs in git.
+swing-trade-signal-engine/output/

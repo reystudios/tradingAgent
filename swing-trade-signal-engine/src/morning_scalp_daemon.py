@@ -19,7 +19,7 @@ import os
 import sys
 import time
 import uuid
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 import pytz
@@ -28,8 +28,10 @@ import yfinance as yf
 # Add path so imports work relative to src
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from agents.head_agent import TradePlan, TradeBias
+from config import ROBINHOOD_MCP_URL
 from data.robinhood_mcp_client import RobinhoodMCPClient
 from etf_scalper import calculate_rsi, calculate_daily_vwap
+from execution.order_gateway import OrderGateway, TradingMode
 
 
 def get_market_time() -> Tuple[datetime.datetime, bool, bool]:
@@ -50,10 +52,10 @@ def get_market_time() -> Tuple[datetime.datetime, bool, bool]:
     return now_est, is_weekday, in_golden_hour
 
 
-async def get_active_scalp_position(client: RobinhoodMCPClient, tickers: List[str]) -> Optional[Dict[str, any]]:
+async def get_active_scalp_position(client: RobinhoodMCPClient, tickers: List[str]) -> Optional[Dict[str, Any]]:
     """Fetch position if we currently own any of the target tickers."""
     try:
-        positions_res = await client.session.call_tool(
+        positions_res = await client.call_tool(
             "get_equity_positions", {"account_number": client.account_number}
         )
         positions_data = json.loads(positions_res.content[0].text)
@@ -81,7 +83,7 @@ async def get_active_orders(client: RobinhoodMCPClient, tickers: List[str]) -> T
     buys = {}
     sells = {}
     try:
-        orders_res = await client.session.call_tool(
+        orders_res = await client.call_tool(
             "get_equity_orders", {"account_number": client.account_number}
         )
         orders_data = json.loads(orders_res.content[0].text)
@@ -109,7 +111,7 @@ async def get_active_orders(client: RobinhoodMCPClient, tickers: List[str]) -> T
     return buys, sells
 
 
-async def execute_stop_loss(client: RobinhoodMCPClient, symbol: str, shares: int, current_price: float, sells_by_symbol: dict) -> bool:
+async def execute_stop_loss(client: RobinhoodMCPClient, gateway: OrderGateway, symbol: str, shares: int, current_price: float, sells_by_symbol: dict) -> bool:
     """Execute programmatic stop loss by cancelling the target sell order and selling at market."""
     print(f"!!! STOP-LOSS BREACHED for {symbol} at ${current_price:.2f} !!!")
     
@@ -118,7 +120,7 @@ async def execute_stop_loss(client: RobinhoodMCPClient, symbol: str, shares: int
         order_id = sells_by_symbol[symbol]["id"]
         print(f"  -> Cancelling target sell order {order_id}...")
         try:
-            await client.session.call_tool("cancel_equity_order", {
+            await client.call_tool("cancel_equity_order", {
                 "account_number": client.account_number,
                 "order_id": order_id
             })
@@ -144,7 +146,7 @@ async def execute_stop_loss(client: RobinhoodMCPClient, symbol: str, shares: int
         invalidation=""
     )
     try:
-        res = await client.execute_trade(plan)
+        res = await gateway.place_equity_order(plan)
         if res.get("status") == "success":
             print(f"SUCCESS: Stop-loss executed. Sold {shares} shares of {symbol} at ${exit_price:.2f}")
             return True
@@ -155,7 +157,7 @@ async def execute_stop_loss(client: RobinhoodMCPClient, symbol: str, shares: int
     return False
 
 
-async def execute_take_profit(client: RobinhoodMCPClient, symbol: str, shares: int, target_price: float) -> bool:
+async def execute_take_profit(gateway: OrderGateway, symbol: str, shares: int, target_price: float) -> bool:
     """Place the GTC take-profit limit sell order."""
     print(f" -> {symbol}: No active sell order. Placing take-profit limit sell at ${target_price:.2f}...")
     plan = TradePlan(
@@ -174,7 +176,7 @@ async def execute_take_profit(client: RobinhoodMCPClient, symbol: str, shares: i
         invalidation=""
     )
     try:
-        res = await client.execute_trade(plan)
+        res = await gateway.place_equity_order(plan)
         if res.get("status") == "success":
             print(f"SUCCESS: Placed target sell limit order for {shares} shares of {symbol} at ${target_price:.2f}")
             return True
@@ -198,14 +200,21 @@ async def run_daemon(
     print(f"Profit Target: {profit_target_percent}%")
     print(f"Stop Loss: {stop_loss_percent}%")
     print(f"Max Trades Per Day: {max_trades_per_day}")
-    print(f"Mode: {'DRY RUN (Simulated)' if dry_run else 'LIVE AUTOMATION'}")
     print("=" * 80)
+
+    # CLI-flag/env-derived intent, immutable for the life of the daemon. `dry_run`
+    # below is reassigned every loop iteration from the resolved gateway mode for
+    # that iteration's logic branches only — it must never feed back into the next
+    # OrderGateway construction, or a single DRY_RUN resolution (e.g. the default
+    # TRADING_MODE=dry_run env var) permanently ratchets the daemon out of live mode.
+    cli_dry_run = dry_run
+    mode_announced = False
 
     # State tracking: prevents overtrading
     current_trade_date = None
     trades_completed_today = 0
     had_active_position = False
-    
+
     # Dry-run mock tracking to simulate fills/exits
     simulated_exited_positions = set()
 
@@ -221,11 +230,17 @@ async def run_daemon(
                 trades_completed_today = 0
                 simulated_exited_positions.clear()
 
-            async with RobinhoodMCPClient() as client:
+            async with RobinhoodMCPClient(server_url=ROBINHOOD_MCP_URL) as client:
                 if not client.account_number:
                     print("[Daemon Error] No client session established. Retrying in 10s...")
                     await asyncio.sleep(10)
                     continue
+
+                gateway = OrderGateway(client, mode=TradingMode.DRY_RUN if cli_dry_run else None)
+                dry_run = gateway.mode is TradingMode.DRY_RUN  # this iteration's effective mode only
+                if not mode_announced:
+                    print(f"Mode: {'DRY RUN (Simulated)' if dry_run else 'LIVE AUTOMATION'}")
+                    mode_announced = True
 
                 # 1. Fetch active positions and active orders
                 position = await get_active_scalp_position(client, tickers)
@@ -270,14 +285,14 @@ async def run_daemon(
                             print(f"[{now.strftime('%H:%M:%S')}] Simulated stop-loss trade closed. Completed trades today: {trades_completed_today}/{max_trades_per_day}")
                             had_active_position = False
                         else:
-                            await execute_stop_loss(client, symbol, total_shares, current_price, sells)
-                        
+                            await execute_stop_loss(client, gateway, symbol, total_shares, current_price, sells)
+
                     # B. Check/Place Take Profit
                     elif available_shares > 0:
                         if dry_run:
                             print(f"[DRY RUN] Would place GTC take-profit limit sell order for {available_shares} shares at ${target_price:.2f}.")
                         else:
-                            await execute_take_profit(client, symbol, available_shares, target_price)
+                            await execute_take_profit(gateway, symbol, available_shares, target_price)
 
                     # While in a position, poll rapidly (every 5 seconds)
                     await asyncio.sleep(5)
@@ -311,6 +326,8 @@ async def run_daemon(
                     spy_passed = spy_current >= spy_sma_20
                 except Exception as e:
                     spy_passed = True
+                    spy_current = None
+                    spy_sma_20 = None
                     print(f" -> SPY filter error: {e}. Defaulting to True.")
 
                 if not spy_passed:
@@ -321,7 +338,7 @@ async def run_daemon(
                 # Query available portfolio buying power
                 total_equity = await client.get_buying_power() # Default fallback, let's use get_portfolio
                 try:
-                    port_res = await client.session.call_tool("get_portfolio", {"account_number": client.account_number})
+                    port_res = await client.call_tool("get_portfolio", {"account_number": client.account_number})
                     port_data = json.loads(port_res.content[0].text)
                     total_equity = float(port_data.get("data", {}).get("equity", total_equity))
                 except Exception:
@@ -384,7 +401,7 @@ async def run_daemon(
                                 reason=f"Morning Scalp buy entry near VWAP for {symbol}.",
                                 invalidation=""
                             )
-                            res = await client.execute_trade(plan)
+                            res = await gateway.place_equity_order(plan)
                             if res.get("status") == "success":
                                 print(f"SUCCESS: Placed scalp buy order for {shares} shares of {symbol} at ${buy_price:.2f}")
                                 break

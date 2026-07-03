@@ -1,0 +1,84 @@
+# Strategy registry: maps a --slot name to one or more strategies to spawn.
+# Comment out a whole slot, or an individual strategy entry within a slot, to
+# disable it without touching the launchd plists.
+#
+# TRADING_MODE (env var, default dry_run) is the single authority on whether any
+# real order is ever placed — see execution/order_gateway.py. It is forwarded
+# into every spawned subprocess's environment by scheduler/process_runner.py.
+#
+# Note: main.py only opens a live Robinhood MCP connection (for quotes) if you
+# add "--live" to its args below; without it, it runs fully offline via yfinance
+# regardless of TRADING_MODE. etf_scalper.py / synthetic_wheel.py /
+# morning_scalp_daemon.py / strategies/options_wheel.py always open a live MCP
+# connection to read positions/quotes (a pre-existing limitation, not something
+# this pass changes) — TRADING_MODE still guarantees no *order* is placed.
+#
+# Small-account safety pass (2026-07): options wheel and the leveraged-ETF
+# strategies (morning_scalp_daemon, etf_scalper — both trade 3x-leveraged
+# TQQQ/SOXL) are disabled below, matching the account's real size (~$200-1000)
+# and a low-risk, no-single-trade-blowup preference. Ticker lists elsewhere use
+# a curated cheap/liquid set (F, SOFI, AAL, CCL, T, VZ, PYPL, LYFT, RIVN, KGC,
+# DKNG, SIRI, NIO) confirmed against real market data to fall inside the
+# screener's volatility range. Re-enable by
+# uncommenting once the account has grown enough to support them (options
+# wheel realistically needs several thousand dollars; leveraged ETFs are a
+# separate risk-tolerance decision, not just a capital one).
+
+# No strategies yet — this slot still runs the dispatcher's market-calendar/
+# kill-switch checks and logs today's high-impact macro events + earnings before
+# the trading day starts. Add entries here once a pre-market strategy exists.
+pre_market: []
+
+market_open:
+  - name: swing_equity_scan
+    module: main
+    args: ["--tickers", "F,SOFI,AAL,CCL,T,VZ,PYPL,LYFT,RIVN,KGC,DKNG,SIRI,NIO", "--macro", "risk_off", "--live", "--discover"]
+    timeout_seconds: 400
+
+# morning_scalp_daemon (3x-leveraged TQQQ/SOXL, polled stop-loss) stays disabled
+# — see the module docstring for the reasoning, unrelated to cash-vs-margin.
+# Repurposed this slot instead: re-run the same safe swing scan a second time,
+# now against fresh intraday price action. The scan's own duplicate-position
+# guard means this only ever acts on genuinely new setups, never re-enters
+# something already held — more chances to catch an opportunity through the
+# day at no extra per-trade risk.
+mid_morning:
+  - name: swing_equity_scan_mid_morning
+    module: main
+    args: ["--tickers", "F,SOFI,AAL,CCL,T,VZ,PYPL,LYFT,RIVN,KGC,DKNG,SIRI,NIO", "--macro", "risk_off", "--live", "--discover"]
+    timeout_seconds: 400
+
+midday:
+  - name: synthetic_equity_wheel
+    module: synthetic_wheel
+    # No --max-allocation: computed dynamically each run as 20% of live buying
+    # power (see MAX_POSITION_PERCENT in .env), so it scales automatically as
+    # the account grows instead of needing a manually-tuned fixed dollar value.
+    args: ["--tickers", "AAL,F,SOFI,CCL,T,VZ,PYPL,LYFT,RIVN,KGC,DKNG,SIRI,NIO"]
+    timeout_seconds: 400
+
+# Disabled: options wheel needs several thousand dollars of collateral per
+# contract on even the cheapest liquid names — not viable at this account
+# size. Re-enable once the account has grown substantially.
+# midday additions:
+#   - name: options_wheel_csp
+#     module: strategies.options_wheel
+#     args: ["--phase", "csp", "--tickers", "F,SOFI,AAL"]
+#     timeout_seconds: 400
+
+# etf_scalper (leveraged TQQQ/SOXL) and options_wheel_cc (needs an existing
+# assigned position + thousands in collateral) stay disabled — same reasoning
+# as mid_morning above. Repurposed: a third swing-scan pass in the afternoon.
+# options_wheel_cc:
+#   - name: options_wheel_cc
+#     module: strategies.options_wheel
+#     args: ["--phase", "cc", "--tickers", "F,SOFI,AAL"]
+#     timeout_seconds: 400
+power_hour:
+  - name: swing_equity_scan_power_hour
+    module: main
+    args: ["--tickers", "F,SOFI,AAL,CCL,T,VZ,PYPL,LYFT,RIVN,KGC,DKNG,SIRI,NIO", "--macro", "risk_off", "--live", "--discover"]
+    timeout_seconds: 400
+
+# No strategies yet — reserved for an end-of-day position/report summary script.
+market_close: []

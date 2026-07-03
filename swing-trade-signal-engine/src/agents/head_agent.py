@@ -36,11 +36,23 @@ class AccountConfig:
     account_balance: float = 1_000.00
     max_risk_percent: float = 0.02
     max_open_trades: int = 2
+    # Caps how much of the account can go into a single position, independent of
+    # stop-distance-based risk sizing below. Without this, a tight stop can size a
+    # position up to a large fraction of the account even though the *stop-defined*
+    # risk looks small — a gap or slippage on that position then risks far more than
+    # intended. Default chosen for small accounts: at most 2 concurrent positions
+    # (see max_open_trades) x 20% each leaves a 60%+ cash buffer at all times.
+    max_position_percent: float = 0.20
 
     @property
     def max_dollar_risk(self) -> float:
         """Maximum dollar risk allowed per trade."""
         return self.account_balance * self.max_risk_percent
+
+    @property
+    def max_position_value(self) -> float:
+        """Maximum dollars allowed in a single position, regardless of stop distance."""
+        return self.account_balance * self.max_position_percent
 
 
 @dataclass(frozen=True)
@@ -52,6 +64,10 @@ class ScreenerConfig:
     min_average_volume: int = 500_000
     max_sma_distance_percent: float = 10.0
     min_reward_to_risk: float = 1.5
+    # Cash accounts cannot short-sell (sell shares they never bought) — only margin
+    # accounts with short-selling approval can. Set False for cash accounts so
+    # build_watchlist never generates a SHORT plan that the broker would reject.
+    allow_short: bool = True
 
 
 @dataclass(frozen=True)
@@ -140,7 +156,11 @@ class HeadAgent:
                 continue
 
             long_plan = self._create_long_plan(snapshot, macro_context)
-            short_plan = self._create_short_plan(snapshot, macro_context)
+            short_plan = (
+                self._create_short_plan(snapshot, macro_context)
+                if self.screener_config.allow_short
+                else None
+            )
 
             for plan in [long_plan, short_plan]:
                 if plan and self._passes_trade_rules(plan):
@@ -265,6 +285,13 @@ class HeadAgent:
         macro_context: Optional[str],
     ) -> bool:
         """Basic short trend validation."""
+        # A ticker that already qualifies as long-trend-strong can never also be
+        # flagged short — risk_off_boost below is macro-only (no technical condition),
+        # so without this guard a ticker could satisfy both and get simultaneous
+        # opposing LONG and SHORT plans in the same run.
+        if self._has_long_trend_strength(snapshot):
+            return False
+
         below_sma_20 = snapshot.sma_20 is not None and snapshot.current_price < snapshot.sma_20
         below_sma_50 = snapshot.sma_50 is not None and snapshot.current_price < snapshot.sma_50
         weak_relative_strength = (
@@ -327,12 +354,21 @@ class HeadAgent:
         return max(0.0, min(score, 100.0))
 
     def _calculate_position_size(self, entry: float, stop: float) -> int:
-        """Calculate share size based on max dollar risk."""
+        """
+        Calculate share size as the smaller of two independent caps:
+          1. Stop-distance risk: shares such that a stop-out loses at most max_dollar_risk.
+          2. Position concentration: shares such that the position never exceeds
+             max_position_value, regardless of how tight the stop is. (1) alone can size
+             a tight-stop trade into a large fraction of the account; (2) is what actually
+             bounds the damage from a gap or slippage past the stop.
+        """
         risk_per_share = abs(entry - stop)
-        if risk_per_share <= 0:
+        if risk_per_share <= 0 or entry <= 0:
             return 0
 
-        return int(self.account_config.max_dollar_risk // risk_per_share)
+        shares_by_risk = int(self.account_config.max_dollar_risk // risk_per_share)
+        shares_by_position_cap = int(self.account_config.max_position_value // entry)
+        return max(0, min(shares_by_risk, shares_by_position_cap))
 
     def _passes_trade_rules(self, plan: TradePlan) -> bool:
         """Reject trades that fail final risk/reward rules."""

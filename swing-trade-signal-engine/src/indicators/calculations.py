@@ -48,10 +48,10 @@ def calculate_indicators(df: pd.DataFrame) -> dict[str, float | None]:
 
     # Wilder's smoothing logic:
     # We loop through from the 15th row to apply the exponential-style smoothing
-    avg_gain_values = avg_gain.values.copy()
-    avg_loss_values = avg_loss.values.copy()
-    gain_values = gain.values
-    loss_values = loss.values
+    avg_gain_values = avg_gain.to_numpy(dtype=float, copy=True)
+    avg_loss_values = avg_loss.to_numpy(dtype=float, copy=True)
+    gain_values = gain.to_numpy(dtype=float)
+    loss_values = loss.to_numpy(dtype=float)
 
     for i in range(14, len(df)):
         if not np.isnan(avg_gain_values[i - 1]):

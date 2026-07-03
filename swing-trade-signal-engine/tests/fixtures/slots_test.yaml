@@ -1,0 +1,12 @@
+echo_slot:
+  - name: echo_strategy
+    module: tests.fixtures.echo_strategy
+    args: ["--message", "hello"]
+    timeout_seconds: 10
+
+empty_slot: []
+
+# Intentionally commented out to prove disabled entries are simply absent:
+# disabled_slot:
+#   - name: should_not_load
+#     module: tests.fixtures.echo_strategy
