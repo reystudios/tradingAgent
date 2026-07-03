@@ -19,10 +19,49 @@ import itertools
 import json
 import math
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 import config
 from shared.markets import Market
 from shared.models import Signal
+
+
+def event_key(condition_id: str) -> str:
+    """Kalshi ticker SERIES-EVENT-STRIKE -> SERIES-EVENT (e.g. KXSILVERMON-26JUL3117-T63.99
+    -> KXSILVERMON-26JUL3117). Every strike on one event ladder settles off the same closing
+    price, so positions across them are one correlated bet — the master caps per event.
+    A ticker with no strike segment (SERIES-EVENT, a strikeless yes/no market) is its own
+    event — stripping its last segment would collapse a whole series into one key."""
+    parts = (condition_id or "").split("-")
+    return "-".join(parts[:-1]) if len(parts) >= 3 else (condition_id or "")
+
+
+HORIZON_BUCKETS = ("daily", "weekly", "monthly")
+
+
+def horizon_bucket(end_date: str, now: datetime | None = None) -> str:
+    """Bucket a market by time-to-resolution: 'daily' (<= 2 days), 'weekly' (<= 10), else
+    'monthly'; '' when the close time is missing/unparseable (no adjustment applied).
+    Deterministic given `now` (tests pass it explicitly)."""
+    if not end_date:
+        return ""
+    try:
+        dt = datetime.fromisoformat(str(end_date).replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    days = (dt - (now or datetime.now(timezone.utc))).total_seconds() / 86400.0
+    if days <= 2:
+        return "daily"
+    if days <= 10:
+        return "weekly"
+    return "monthly"
+
+
+def bucket_label(item_key: str, horizon: str) -> str:
+    """Key for the (tracked_item, horizon) calibration bucket, e.g. 'silver|monthly'."""
+    return f"{item_key}|{horizon}"
 
 
 def shifted_probability(market_price: float, confidence: float) -> float:
@@ -90,6 +129,7 @@ class EdgeCandidate:
     num_signals: int
     reasoning: str
     entry_price: float = 0.0        # actual price paid for `side` (YES->yes, NO->no)
+    horizon: str = ""               # time-to-resolution bucket (daily/weekly/monthly)
 
     @property
     def excludes_buzz(self) -> bool:
@@ -141,20 +181,42 @@ def _calibration_adjust(combo: tuple[str, ...], blended: float,
     return round(blended * factor, 4), False
 
 
+def _bucket_adjust(item_key: str, horizon: str, blended: float,
+                   bucket_stats: dict | None) -> tuple[float, bool]:
+    """Apply the (tracked_item, horizon) track record — the 'where do we actually win'
+    dimension the per-combination stats can't see (quant+buzz on a BTC daily and on a silver
+    monthly are very different bets). Same shape as _calibration_adjust but with gentler
+    bounds and its own (lower) sample bar, since each bucket accrues data slowly."""
+    if not horizon:
+        return blended, False
+    stats = (bucket_stats or {}).get(bucket_label(item_key, horizon))
+    if not stats or stats.get("total", 0) < config.HORIZON_MIN_SAMPLES:
+        return blended, False
+    acc = stats.get("accuracy", 0.0)
+    if acc < config.HORIZON_ACCURACY_FLOOR:
+        return blended, True                        # this item+horizon keeps losing -> veto
+    factor = max(0.85, min(1.15, acc / 60.0))
+    return round(blended * factor, 4), False
+
+
 def evaluate_combination(
     item_key: str,
     combo: tuple[str, ...],
     signals: dict[str, Signal],
     market: Market,
     combo_stats: dict | None = None,
+    bucket_stats: dict | None = None,
+    now: datetime | None = None,
 ) -> Evaluation:
     """Evaluate one combination against one market. Always returns an Evaluation with a
     reason so the master agent can log every rejection (missing quant, disagreement,
-    below threshold, priced-in, calendar blackout, low_calibration).
+    below threshold, priced-in, calendar blackout, low_calibration, weak_item_horizon).
 
     `combo_stats` (from logger.get_calibration_by_combination) makes the edge
     calibration-aware: proven-poor combinations are vetoed and proven-good ones get a
-    confidence boost — see _calibration_adjust."""
+    confidence boost — see _calibration_adjust. `bucket_stats` (from
+    logger.get_calibration_by_bucket) does the same per (tracked_item, horizon), so the
+    agent learns e.g. that its daily-crypto record beats its monthly-silver one."""
     quant = signals.get("quant")
     if quant is None:
         return Evaluation(combo, False, "no_quant", "neutral", 0.0, 0.0)
@@ -191,6 +253,12 @@ def evaluate_combination(
     blended, vetoed = _calibration_adjust(combo, blended, combo_stats)
     if vetoed:
         return Evaluation(combo, False, "low_calibration", direction, blended, 0.0)
+
+    # Horizon-aware: same idea keyed by (item, time-to-resolution bucket) — where we win.
+    horizon = horizon_bucket(market.end_date, now)
+    blended, vetoed = _bucket_adjust(item_key, horizon, blended, bucket_stats)
+    if vetoed:
+        return Evaluation(combo, False, "weak_item_horizon", direction, blended, 0.0)
 
     if blended < config.COMBINATION_CONFIDENCE_FLOOR:
         return Evaluation(combo, False, "below_confidence", direction, blended, 0.0)
@@ -242,7 +310,7 @@ def evaluate_combination(
         tracked_item=item_key, market=market, combination=combo, direction=direction,
         side=side, blended_confidence=blended, edge=edge,
         bet_amount=size_position(edge), num_signals=len(combo_sigs), reasoning=reasoning,
-        entry_price=price,
+        entry_price=price, horizon=horizon,
     )
     return Evaluation(combo, True, "fired", direction, blended, edge, candidate)
 

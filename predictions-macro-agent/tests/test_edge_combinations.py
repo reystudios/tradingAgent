@@ -158,25 +158,7 @@ def test_multiple_combinations_one_trade(monkeypatch):
         "buzz": _sig("buzz", "bullish", 0.6),
     }
 
-    monkeypatch.setattr(master_agent.market_mod, "get_markets_for_watchlist",
-                        lambda items: {item.key: [market]})
-    monkeypatch.setattr(master_agent.signal_bus, "read_fresh",
-                        lambda key: signals)
-    monkeypatch.setattr(master_agent.logger, "log_combination",
-                        lambda *a, **k: 0)
-    monkeypatch.setattr(master_agent.logger, "heartbeat", lambda *a, **k: None)
-    monkeypatch.setattr(master_agent.logger, "record_market_prices", lambda *a, **k: None)
-    monkeypatch.setattr(master_agent.logger, "count_open_positions", lambda *a, **k: 0)
-    monkeypatch.setattr(master_agent.logger, "get_open_exposure", lambda: 0.0)
-    monkeypatch.setattr(master_agent.logger, "get_realized_pnl", lambda: 0.0)
-    monkeypatch.setattr(master_agent.logger, "get_calibration_by_combination", lambda: {})
-
-    executed: list = []
-    monkeypatch.setattr(master_agent.executor, "execute_edge",
-                        lambda cand: executed.append(cand) or {"status": "dry_run",
-                        "side": cand.side, "amount": cand.bet_amount,
-                        "market": cand.market.question,
-                        "combination": edge.combo_label(cand.combination)})
+    executed = _patch_cycle_io(monkeypatch, item, [market], signals)
 
     trades = master_agent.run_cycle([item])
 
@@ -187,15 +169,10 @@ def test_multiple_combinations_one_trade(monkeypatch):
     assert executed[0].num_signals == 3
 
 
-def test_item_skipped_when_no_fresh_quant(monkeypatch):
-    """No fresh quant -> item produces no trade even with strong other signals."""
-    item = config.get_item("gold")
-    market = _market(0.5)
-    signals = {"sentiment": _sig("sentiment", "bullish", 0.95),
-               "buzz": _sig("buzz", "bullish", 0.6)}
-
+def _patch_cycle_io(monkeypatch, item, markets, signals, open_market_ids=()):
+    """Standard offline harness for run_cycle: fake market fetch/signal bus, no-op DB writes."""
     monkeypatch.setattr(master_agent.market_mod, "get_markets_for_watchlist",
-                        lambda items: {item.key: [market]})
+                        lambda items: {item.key: markets})
     monkeypatch.setattr(master_agent.signal_bus, "read_fresh", lambda key: signals)
     monkeypatch.setattr(master_agent.logger, "log_combination", lambda *a, **k: 0)
     monkeypatch.setattr(master_agent.logger, "heartbeat", lambda *a, **k: None)
@@ -203,10 +180,65 @@ def test_item_skipped_when_no_fresh_quant(monkeypatch):
     monkeypatch.setattr(master_agent.logger, "count_open_positions", lambda *a, **k: 0)
     monkeypatch.setattr(master_agent.logger, "get_open_exposure", lambda: 0.0)
     monkeypatch.setattr(master_agent.logger, "get_realized_pnl", lambda: 0.0)
+    monkeypatch.setattr(master_agent.logger, "get_exposure_by_item", lambda: {})
     monkeypatch.setattr(master_agent.logger, "get_calibration_by_combination", lambda: {})
+    monkeypatch.setattr(master_agent.logger, "get_calibration_by_bucket", lambda: {})
+    monkeypatch.setattr(master_agent.logger, "open_market_ids", lambda: list(open_market_ids))
+    monkeypatch.setattr(master_agent.logger, "recently_traded_markets", lambda s: set())
+    monkeypatch.setattr(master_agent.position_manager, "manage_open_positions",
+                        lambda pm: [])
     executed: list = []
     monkeypatch.setattr(master_agent.executor, "execute_edge",
-                        lambda cand: executed.append(cand))
+                        lambda cand: executed.append(cand) or {"status": "dry_run",
+                        "side": cand.side, "amount": cand.bet_amount,
+                        "market": cand.market.question,
+                        "combination": edge.combo_label(cand.combination)})
+    return executed
+
+
+def _strike_market(ticker: str, yes: float) -> Market:
+    m = _market(yes)
+    m.condition_id = ticker
+    return m
+
+
+def test_one_trade_per_event_ladder(monkeypatch):
+    """Two strikes of the SAME event (e.g. the silver monthly ladder) both fire -> only the
+    better one trades; strikes on one ladder settle off the same close, so holding several
+    is one stacked bet."""
+    item = config.get_item("silver")
+    ladder = [_strike_market("KXSILVERMON-26JUL3117-T62.99", 0.50),
+              _strike_market("KXSILVERMON-26JUL3117-T63.99", 0.42)]
+    signals = {"quant": _sig("quant", "bullish", 0.8),
+               "sentiment": _sig("sentiment", "bullish", 0.7)}
+    monkeypatch.setattr(config, "MAX_TRADES_PER_ITEM_PER_CYCLE", 5)
+    executed = _patch_cycle_io(monkeypatch, item, ladder, signals)
+
+    master_agent.run_cycle([item])
+    assert len(executed) == 1, [c.market.condition_id for c in executed]
+
+
+def test_open_position_blocks_same_event(monkeypatch):
+    """Already holding a strike on an event ladder -> no new entry on any other strike."""
+    item = config.get_item("silver")
+    markets = [_strike_market("KXSILVERMON-26JUL3117-T63.99", 0.42)]
+    signals = {"quant": _sig("quant", "bullish", 0.8),
+               "sentiment": _sig("sentiment", "bullish", 0.7)}
+    executed = _patch_cycle_io(monkeypatch, item, markets, signals,
+                               open_market_ids=["KXSILVERMON-26JUL3117-T62.99"])
+
+    master_agent.run_cycle([item])
+    assert executed == []
+
+
+def test_item_skipped_when_no_fresh_quant(monkeypatch):
+    """No fresh quant -> item produces no trade even with strong other signals."""
+    item = config.get_item("gold")
+    market = _market(0.5)
+    signals = {"sentiment": _sig("sentiment", "bullish", 0.95),
+               "buzz": _sig("buzz", "bullish", 0.6)}
+
+    executed = _patch_cycle_io(monkeypatch, item, [market], signals)
 
     trades = master_agent.run_cycle([item])
     assert executed == []

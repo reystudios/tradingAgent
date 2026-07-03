@@ -9,6 +9,7 @@ import { Items } from "./components/Items";
 import { FiredFeed, RejectedFeed } from "./components/EdgeFeed";
 import { Trades } from "./components/Trades";
 import { Calibration } from "./components/Calibration";
+import { Performance } from "./components/Performance";
 import { ShutdownModal } from "./components/ShutdownModal";
 
 export default function App() {
@@ -88,7 +89,10 @@ export default function App() {
           <RejectedFeed />
           <Trades />
         </div>
-        <Calibration />
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          <Calibration />
+          <Performance />
+        </div>
       </main>
 
       {confirmClose && <ShutdownModal onCancel={() => setConfirmClose(false)} onConfirm={onConfirmClose} />}

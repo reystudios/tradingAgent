@@ -133,6 +133,7 @@ def _log_and_return(candidate: EdgeCandidate, status: str, order_id: str | None)
         status=status,
         reasoning=candidate.reasoning,
         entry_price=candidate.entry_price,
+        horizon=candidate.horizon,
     )
     return {
         "trade_id": trade_id,

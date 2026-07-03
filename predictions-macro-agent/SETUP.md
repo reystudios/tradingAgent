@@ -252,7 +252,42 @@ sentiment can contribute direction. Re-tighten before live.
 
 ---
 
-## 10. What's intentionally not done yet
+## 10. Syncing your data between machines
+
+The agent's edge gets smarter as `trades`/`outcomes`/`calibration` accumulate (the
+calibration-aware veto/boost and the item+horizon buckets read them every cycle), so you
+want ONE track record that follows you — not a fresh blank slate per machine.
+
+The snapshot is **personal trading data and is never committed** — `data/` is gitignored
+(like `macro_agent.db` and `.env`), so the repo stays clean/shareable for other developers.
+Move the file by hand (portable SSD/USB, direct copy):
+
+```bash
+# On the machine that has the data (e.g. desktop, after a night of dry-run):
+python cli.py data export            # writes data/agent_data.sql (gitignored)
+# copy data/agent_data.sql to the portable drive
+
+# On the other machine (e.g. laptop, after a normal clone):
+bash setup.sh                        # normal install (venv, deps, .env)
+cd ui/frontend && npm install && npm run build && cd ../..   # dashboard (dist/ is gitignored)
+# copy agent_data.sql from the drive into this repo's data/ folder
+python cli.py data import            # replays the snapshot into the local macro_agent.db
+python cli.py calibrate              # sanity check: the track record should be there
+```
+
+What travels: `trades`, `outcomes`, `calibration` (the track record), and
+`market_interpretations` (the cached LLM market-semantics verdicts — saves re-interpreting
+hundreds of markets, i.e. real API cost). What doesn't: raw `signals` and
+`combinations_evaluated` telemetry (bulky, pruned after `PRUNE_KEEP_DAYS` anyway) and
+`.env` (carry your keys over manually — it's never committed either).
+
+**One machine at a time.** Export where you last ran the agent, import where you run next.
+Running both live in parallel and merging is not supported (row ids would collide;
+`import` overwrites same-id rows).
+
+---
+
+## 11. What's intentionally not done yet
 
 - **X source** (curated-account sentiment + broad buzz) is stubbed behind `X_BEARER_TOKEN`
   because the free X tier can't read timelines/recent-search. Buzz runs on StockTwits +

@@ -118,6 +118,24 @@ export type Calibration = Record<
   { total: number; wins: number; accuracy: number }
 >;
 
+// Where the agent makes money: grouped by tracked item / market horizon (daily|weekly|monthly).
+export interface PerfRow {
+  k: string; // group key, e.g. "btc", "monthly", "silver · monthly"
+  trades: number;
+  resolved: number;
+  wins: number; // profitable closes (take-profit or resolution)
+  pnl: number; // realized PnL of the group
+  open_exposure: number;
+}
+export interface Performance {
+  by_item: PerfRow[];
+  by_horizon: PerfRow[];
+  by_item_horizon: PerfRow[];
+  buckets: Calibration; // (item|horizon) calibration buckets feeding edge evaluation
+  bucket_min_samples: number;
+  bucket_accuracy_floor: number;
+}
+
 export interface Risk {
   bankroll: number;
   open_exposure: number;
@@ -146,6 +164,7 @@ export const getCombinations = (limit = 60, fired?: boolean, sort: "recent" | "e
   );
 export const getTrades = (limit = 40) => get<Trade[]>(`/api/trades?limit=${limit}`);
 export const getCalibration = () => get<Calibration>("/api/calibration");
+export const getPerformance = () => get<Performance>("/api/performance");
 export const getRisk = () => get<Risk>("/api/risk");
 export const setLlmProvider = (provider: "claude" | "gemini") =>
   fetch("/api/config/llm_provider", {

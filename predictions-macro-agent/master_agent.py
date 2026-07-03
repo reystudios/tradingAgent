@@ -45,8 +45,10 @@ def run_cycle(items: list[TrackedItem]) -> list[dict]:
     logger.record_market_prices(list(price_map.items()))
     position_manager.manage_open_positions(price_map)
     # Historical track record per combination (seeded from resolved markets + accrued live) —
-    # makes edge evaluation calibration-aware (veto proven-poor, favor proven-good).
+    # makes edge evaluation calibration-aware (veto proven-poor, favor proven-good). The
+    # bucket stats add the (item, horizon) dimension: where we win, not just with what.
     combo_stats = logger.get_calibration_by_combination()
+    bucket_stats = logger.get_calibration_by_bucket()
     fired_by_market: dict[str, list[edge.EdgeCandidate]] = {}
 
     for item in items:
@@ -66,7 +68,8 @@ def run_cycle(items: list[TrackedItem]) -> list[dict]:
         combos = edge.enumerate_combinations(set(signals.keys()))
         for m in item_markets:
             for combo in combos:
-                ev = edge.evaluate_combination(item.key, combo, signals, m, combo_stats)
+                ev = edge.evaluate_combination(item.key, combo, signals, m, combo_stats,
+                                               bucket_stats)
                 logger.log_combination(
                     item.key, m.condition_id, m.question, edge.combo_label(combo),
                     ev.direction, ev.blended_confidence, ev.edge, ev.fired, ev.reason)
@@ -74,29 +77,50 @@ def run_cycle(items: list[TrackedItem]) -> list[dict]:
                     fired_by_market.setdefault(m.condition_id, []).append(ev.candidate)
 
     # --- Dedup + throttle + capital-aware execution ------------------------------------------
+    # Selection priority: raw edge discounted by the horizon size factor, so a daily market
+    # (fast feedback, fast capital recycling) outranks a monthly showing a similar edge.
+    def _priority(c: edge.EdgeCandidate) -> float:
+        return c.edge * config.HORIZON_SIZE_FACTORS.get(c.horizon, 1.0)
+
     # 1) one best candidate per market
     per_market = [c for c in (edge.pick_one(cs) for cs in fired_by_market.values()) if c]
 
-    # 2) throttle per item: take the best-by-edge, capped per cycle AND by open positions held,
-    #    so one hot item (e.g. eth) can't fire dozens of near-identical trades.
-    from collections import defaultdict
+    # 1b) one strike per event ladder: every strike of one event (e.g. the KXSILVERMON July
+    #     ladder) settles off the same close, so several positions there are ONE stacked bet.
+    #     Keep the best by priority, and skip ladders where we already hold open positions.
+    from collections import Counter, defaultdict
+    best_by_event: dict[str, edge.EdgeCandidate] = {}
+    for c in per_market:
+        ek = edge.event_key(c.market.condition_id)
+        if ek not in best_by_event or _priority(c) > _priority(best_by_event[ek]):
+            best_by_event[ek] = c
+    open_events = Counter(edge.event_key(mid) for mid in logger.open_market_ids())
+    per_market = [c for ek, c in best_by_event.items()
+                  if open_events[ek] < config.MAX_OPEN_PER_EVENT]
+
+    # 2) throttle per item: take the best-by-priority, capped per cycle AND by open positions
+    #    held, so one hot item (e.g. eth) can't fire dozens of near-identical trades.
     by_item: dict[str, list[edge.EdgeCandidate]] = defaultdict(list)
     for c in per_market:
         by_item[c.tracked_item].append(c)
     selected: list[edge.EdgeCandidate] = []
     for item_key, cands in by_item.items():
-        cands.sort(key=lambda c: c.edge, reverse=True)
+        cands.sort(key=_priority, reverse=True)
         room = max(0, config.MAX_OPEN_PER_ITEM - logger.count_open_positions(item_key))
         selected.extend(cands[: min(config.MAX_TRADES_PER_ITEM_PER_CYCLE, room)])
 
-    # 2b) cooldown: don't re-enter a market we traded within MARKET_COOLDOWN_SECONDS.
-    recent = logger.recently_traded_markets(config.MARKET_COOLDOWN_SECONDS)
-    selected = [c for c in selected if c.market.condition_id not in recent]
+    # 2b) cooldown: don't re-enter a market — or any strike of the same event ladder — we
+    #     traded within MARKET_COOLDOWN_SECONDS (a sibling strike is the same bet, so a
+    #     take-profit exit must not be followed by an instant re-entry one strike over).
+    recent_events = {edge.event_key(mid)
+                     for mid in logger.recently_traded_markets(config.MARKET_COOLDOWN_SECONDS)}
+    selected = [c for c in selected
+                if edge.event_key(c.market.condition_id) not in recent_events]
 
     # 3) execute best edges first, sized against LIVE available capital and per-group (correlated
     #    items, e.g. BTC+ETH crypto) exposure caps; stop the moment we're out of deployable
     #    budget (never mass-send rejected trades into the void).
-    selected.sort(key=lambda c: c.edge, reverse=True)
+    selected.sort(key=_priority, reverse=True)
     open_exposure = logger.get_open_exposure()
     equity = config.BANKROLL_USD + logger.get_realized_pnl()   # bankroll compounds with realized P/L
     available = equity - open_exposure
@@ -112,7 +136,10 @@ def run_cycle(items: list[TrackedItem]) -> list[dict]:
         item = config.get_item(c.tracked_item)
         group = item.asset_class if item else "?"
         budget = min(available, headroom, group_cap - group_exp[group])
-        size = edge.size_for_capital(c.edge, budget)
+        # Horizon discount: a monthly ties up capital (and delays calibration feedback) for
+        # weeks, so it gets a smaller stake than a daily with the same edge.
+        size = round(edge.size_for_capital(c.edge, budget)
+                     * config.HORIZON_SIZE_FACTORS.get(c.horizon, 1.0), 2)
         if size < config.MIN_BET_USD:
             continue                               # this item/group is capped — try the next
         c.bet_amount = size

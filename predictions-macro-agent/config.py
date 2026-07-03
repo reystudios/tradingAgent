@@ -146,6 +146,29 @@ SLIPPAGE_AWARE = os.getenv("SLIPPAGE_AWARE", "true").lower() == "true"
 # Cap combined open exposure across correlated items (grouped by asset_class, e.g. BTC+ETH
 # crypto) as a fraction of bankroll, so one theme can't consume the whole book.
 MAX_GROUP_EXPOSURE_FRACTION = float(os.getenv("MAX_GROUP_EXPOSURE_FRACTION", "0.40"))
+# One event ladder (same series + close date, different strikes — e.g. the KXSILVERMON
+# July strikes) settles off the SAME closing price, so several positions on it are one
+# correlated bet, not diversification. Cap open positions per event.
+MAX_OPEN_PER_EVENT = int(os.getenv("MAX_OPEN_PER_EVENT", "1"))
+
+# ------------------------------------------------------------------ Horizon-aware learning
+# Learn WHERE we win, not only which signal combination: calibration is ALSO bucketed by
+# (tracked_item, horizon) where horizon buckets time-to-resolution (daily <=2d, weekly <=10d,
+# else monthly). Once a bucket has HORIZON_MIN_SAMPLES resolved outcomes it vetoes below
+# HORIZON_ACCURACY_FLOOR % accuracy and scales confidence by its record (gentler bounds than
+# the per-combination adjust — buckets accrue data slowly). E.g. if silver monthlies keep
+# losing while BTC dailies keep winning, silver-monthly edges get dampened then vetoed.
+HORIZON_MIN_SAMPLES = int(os.getenv("HORIZON_MIN_SAMPLES", "8"))
+HORIZON_ACCURACY_FLOOR = float(os.getenv("HORIZON_ACCURACY_FLOOR", "40"))
+# Capital efficiency: discount size (and selection priority) by time-to-resolution. A daily
+# market recycles capital and produces calibration feedback within hours; a monthly locks
+# both for weeks before the agent learns anything from it.
+HORIZON_SIZE_FACTORS = {
+    "daily": float(os.getenv("HORIZON_SIZE_FACTOR_DAILY", "1.0")),
+    "weekly": float(os.getenv("HORIZON_SIZE_FACTOR_WEEKLY", "0.8")),
+    "monthly": float(os.getenv("HORIZON_SIZE_FACTOR_MONTHLY", "0.5")),
+    "": 1.0,      # unknown close time -> no discount
+}
 
 # Time-in-force for LIVE Kalshi orders (create-order v2 allowed values). Default
 # immediate_or_cancel: take whatever the book offers now and cancel the rest, so we never

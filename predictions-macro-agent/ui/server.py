@@ -164,6 +164,18 @@ def api_calibration():
     return logger.get_calibration_by_combination()
 
 
+@app.get("/api/performance")
+def api_performance():
+    """Where the agent actually makes money: trades / resolved / wins / realized PnL / open
+    exposure grouped by tracked item, by market horizon (daily/weekly/monthly), and both —
+    plus the (item, horizon) calibration buckets that veto/boost edge evaluation."""
+    out = logger.get_performance_breakdown()
+    out["buckets"] = logger.get_calibration_by_bucket()
+    out["bucket_min_samples"] = config.HORIZON_MIN_SAMPLES
+    out["bucket_accuracy_floor"] = config.HORIZON_ACCURACY_FLOOR
+    return out
+
+
 @app.get("/api/risk")
 def api_risk():
     """Capital state: bankroll, deployed exposure, headroom, and per-item / per-group breakdown

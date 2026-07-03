@@ -40,7 +40,10 @@ committed:[{t,v}], activity:[{t,fired,evaluated}]}` (window ∈ 1D|1W|1M|ALL) ·
 calendar, **history**, **resolver**, master) · `getItems` → per-item **5** signal readings
 (quant, sentiment, buzz, calendar, history) + `eligible` ·
 `getCombinations` → the edge feed with `fired` + `reason` (reasons include `not_price_market`)
-· `getTrades` · `getCalibration` → `{combo:{total,wins,accuracy}}`.
+· `getTrades` · `getCalibration` → `{combo:{total,wins,accuracy}}` · `getPerformance` →
+`{by_item, by_horizon, by_item_horizon: [{k, trades, resolved, wins, pnl, open_exposure}],
+buckets:{"item|horizon":{total,wins,accuracy}}, bucket_min_samples, bucket_accuracy_floor}`
+(where the agent makes money — realized PnL/win-rate by item and market horizon).
 
 ## Layout (keep every section; make it a polished dashboard)
 

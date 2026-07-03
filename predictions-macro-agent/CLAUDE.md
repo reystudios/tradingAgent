@@ -30,7 +30,9 @@ python cli.py --only sentiment     # shorthand for `start --only sentiment`
 python cli.py watch                # foreground master loop, prints fusion decisions
 python cli.py ui                   # dashboard at http://127.0.0.1:8787 (polls every 3s)
 python cli.py backtest --limit 40  # replay resolved markets, accuracy per combination
-python cli.py calibrate            # per-combination accuracy report
+python cli.py calibrate            # per-combination + per-(item,horizon) accuracy report
+python cli.py data export          # write data/agent_data.sql (learning snapshot, committable)
+python cli.py data import          # replay a pulled snapshot into the local macro_agent.db
 python cli.py start --live         # LIVE trading — needs DRY_RUN=false in .env AND --live
 ```
 
@@ -89,12 +91,30 @@ per-type TTL) → quant gate → `edge.enumerate_combinations` → `edge.evaluat
 (directional agreement → weighted `blended_confidence` vs `COMBINATION_CONFIDENCE_FLOOR` →
 edge vs market price vs `EDGE_THRESHOLD`, plus `priced_in` and `calendar_blackout` guards).
 **Every combination is logged whether it fires or is rejected**, with a reason string
-(`no_fresh_quant`, `quant_neutral`, `disagreement`, `below_confidence`, `priced_in`,
-`below_edge`, `calendar_blackout`, `not_price_market`) — the UI's edge feed reads these.
+(`no_fresh_quant`, `quant_neutral`, `disagreement`, `no_support`, `below_confidence`,
+`low_calibration`, `weak_item_horizon`, `priced_in`, `too_cheap`, `below_edge`,
+`calendar_blackout`, `not_price_market`) — the UI's edge feed reads these.
 `not_price_market` comes from `agents.market_interpreter` (the AI market-semantics layer):
 markets whose resolution doesn't track the item's price are rejected-and-logged, not
 dropped, so a wrong interpretation stays visible in the feed. Then `edge.pick_one`
-dedupes so **exactly one trade fires per market** even when several combinations qualify.
+dedupes so **exactly one trade fires per market** even when several combinations qualify,
+and the master additionally keeps **one strike per event ladder** (`edge.event_key`) and
+skips ladders already holding an open position (`MAX_OPEN_PER_EVENT`) — every strike of
+e.g. the KXSILVERMON July ladder settles off the same close, so stacking them is one
+correlated bet.
+
+### Horizon-aware learning (where we win, not just with what)
+
+Calibration is tracked on two axes: per signal combination (as always) AND per
+`(tracked_item, horizon)` bucket, where `edge.horizon_bucket` classes a market by
+time-to-resolution (daily ≤2d / weekly ≤10d / monthly). Both feed `edge.evaluate_combination`:
+a bucket with ≥`HORIZON_MIN_SAMPLES` resolved outcomes below `HORIZON_ACCURACY_FLOOR`
+accuracy is vetoed (`weak_item_horizon`), a winning one boosts confidence. Independently,
+`HORIZON_SIZE_FACTORS` discounts stake and selection priority for longer-dated markets
+(a monthly locks capital and delays calibration feedback for weeks; a daily recycles both
+within hours). Trades store their `horizon`; the resolver and position manager write
+`tracked_item`+`horizon` into calibration rows. The UI's Performance panel and
+`/api/performance` show the breakdown.
 
 ### Signal model
 
@@ -138,6 +158,12 @@ change to the master loop is needed.
   nearest 50/50 (bounds LLM-interpreter cost). The `MIN/MAX_VOLUME_USD` niche filter is now
   **off by default** (`niche_only=False`) — Kalshi price markets often report 0 recorded
   volume yet are tradable, so a volume floor drops everything.
+- **Learning data travels between machines via `python cli.py data export`/`import`**
+  (`data_sync.py`): a plain-text snapshot (`data/agent_data.sql`) of trades, outcomes,
+  calibration, and cached market interpretations. `data/` is **gitignored — personal
+  trading data is never committed/pushed**; the operator moves the file by portable drive.
+  One machine at a time — parallel runs + merge are unsupported (autoincrement ids
+  collide). See SETUP.md §10.
 - **Calibration and backtest are keyed per combination**, not overall — this is deliberate:
   live trading is gated on a combination showing ≥20 resolved trades AND ≥60% accuracy
   (`calibrator.get_report`). Buzz and calendar combinations cannot be backtested and must

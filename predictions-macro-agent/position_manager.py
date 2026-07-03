@@ -70,7 +70,8 @@ def manage_open_positions(price_map: dict[str, float]) -> list[dict]:
         # Feed the calibration gate: a profitable close counts as a win for this combination.
         logger.log_calibration(
             t["id"], t.get("combination", "?"), t.get("direction", "neutral"),
-            t.get("blended_confidence", 0.0), entry, cur_side, t.get("direction"), pnl > 0)
+            t.get("blended_confidence", 0.0), entry, cur_side, t.get("direction"), pnl > 0,
+            tracked_item=t.get("tracked_item"), horizon=t.get("horizon"))
         closed.append({"trade_id": t["id"], "item": t.get("tracked_item"),
                        "reason": reason, "pnl": pnl})
     if closed:

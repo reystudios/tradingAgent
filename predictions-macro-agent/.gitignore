@@ -12,3 +12,8 @@ macro_agent.stop
 # Kalshi private key (never commit) — used via KALSHI_PRIVATE_KEY_PATH
 *.pem
 *.key
+# Personal learning-data snapshots (cli.py data export) — moved between machines by
+# portable drive, never committed: the repo stays clean for other developers and the
+# trade history stays private. data/.gitkeep keeps the drop-in folder present on clones.
+data/*
+!data/.gitkeep

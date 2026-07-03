@@ -21,6 +21,7 @@ class CalibrationReport:
     total: int
     by_combination: dict[str, dict] = field(default_factory=dict)
     recommendation: str = ""
+    by_bucket: dict[str, dict] = field(default_factory=dict)   # 'item|horizon' -> stats
 
 
 def _paper_pnl(side: str, side_entry_price: float, amount_usd: float,
@@ -94,6 +95,8 @@ def check_resolutions() -> int:
                 exit_price=exit_price,
                 actual_direction=actual,
                 correct=correct,
+                tracked_item=trade.get("tracked_item"),
+                horizon=trade.get("horizon"),
             )
 
             # Precise PnL from the recorded fill price of the side actually bought; fall back
@@ -129,7 +132,19 @@ def get_report() -> CalibrationReport:
         lines.append(f"{combo}: {s['accuracy']:.1f}% ({s['wins']}/{s['total']}) — {verdict}")
     rec = ("Per-combination accuracy (only combinations with >=20 resolved trades AND "
            ">=60% accuracy should be considered for live):\n  " + "\n  ".join(lines))
-    return CalibrationReport(total, by_combo, rec)
+
+    # Where we win: the (item, horizon) buckets that veto/boost edges once they have
+    # HORIZON_MIN_SAMPLES resolved outcomes (e.g. 'btc|daily' vs 'silver|monthly').
+    by_bucket = logger.get_calibration_by_bucket()
+    if by_bucket:
+        blines = [f"{b}: {s['accuracy']:.1f}% ({s['wins']}/{s['total']})"
+                  f"{'' if s['total'] >= config.HORIZON_MIN_SAMPLES else ' — building record'}"
+                  for b, s in sorted(by_bucket.items(),
+                                     key=lambda kv: kv[1]["accuracy"], reverse=True)]
+        rec += "\n\nPer item+horizon (vetoes below "
+        rec += f"{config.HORIZON_ACCURACY_FLOOR:.0f}% once >= {config.HORIZON_MIN_SAMPLES} samples):\n  "
+        rec += "\n  ".join(blines)
+    return CalibrationReport(total, by_combo, rec, by_bucket)
 
 
 if __name__ == "__main__":

@@ -168,6 +168,15 @@ Any combination that clears its bar is a valid, independent edge candidate
 Dedupe: if multiple combinations fire on the SAME market at the same time, take only
   one trade — prefer the combination with more agreeing signals and/or the highest
   confidence, never stack size across overlapping combinations
+Dedupe across strikes too: every strike of one event ladder (e.g. the silver-monthly
+  "above $62.99 / $63.99 / $67.99" markets) settles off the SAME closing price, so take
+  at most one position per event, and never add a strike to a ladder already held
+Learn WHERE the edge wins, not just with which signals: calibration is tracked per
+  signal combination AND per (item, horizon) bucket — daily / weekly / monthly by
+  time-to-resolution. A bucket with a proven losing record is vetoed; a proven winner
+  boosts confidence. Prefer (in priority and in stake) fast-resolving markets: a daily
+  recycles capital and produces calibration feedback within hours, a monthly locks both
+  for weeks
 Hand qualifying edges to quarter-Kelly sizing and the executor
 ```
 

@@ -143,10 +143,16 @@ def init_db():
         );
         """
     )
-    # Migrate pre-existing DBs that were created before entry_price was added.
+    # Migrate pre-existing DBs that were created before these columns were added.
     cols = [r[1] for r in conn.execute("PRAGMA table_info(trades)").fetchall()]
     if "entry_price" not in cols:
         conn.execute("ALTER TABLE trades ADD COLUMN entry_price REAL")
+    if "horizon" not in cols:                 # time-to-resolution bucket (daily/weekly/monthly)
+        conn.execute("ALTER TABLE trades ADD COLUMN horizon TEXT")
+    ccols = [r[1] for r in conn.execute("PRAGMA table_info(calibration)").fetchall()]
+    if "tracked_item" not in ccols:           # (item, horizon) calibration buckets
+        conn.execute("ALTER TABLE calibration ADD COLUMN tracked_item TEXT")
+        conn.execute("ALTER TABLE calibration ADD COLUMN horizon TEXT")
     conn.commit()
     conn.close()
 
@@ -300,17 +306,18 @@ def log_trade(
     status: str = "dry_run",
     reasoning: str = "",
     entry_price: float | None = None,
+    horizon: str = "",
 ) -> int:
     conn = _conn()
     cur = conn.execute(
         """INSERT INTO trades
            (tracked_item, market_id, market_question, combination, direction,
             num_signals, blended_confidence, market_price, entry_price, edge, side,
-            amount_usd, order_id, status, reasoning)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            amount_usd, order_id, status, reasoning, horizon)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (tracked_item, market_id, market_question, combination, direction,
          num_signals, blended_confidence, market_price, entry_price, edge, side,
-         amount_usd, order_id, status, reasoning),
+         amount_usd, order_id, status, reasoning, horizon),
     )
     tid = cur.lastrowid
     conn.commit()
@@ -546,16 +553,19 @@ def log_calibration(
     actual_direction: str | None = None,
     correct: bool | None = None,
     resolved_at: str | None = None,
+    tracked_item: str | None = None,
+    horizon: str | None = None,
 ):
     conn = _conn()
     conn.execute(
         """INSERT OR REPLACE INTO calibration
            (trade_id, combination, direction, blended_confidence, entry_price,
-            exit_price, actual_direction, correct, resolved_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            exit_price, actual_direction, correct, resolved_at, tracked_item, horizon)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (trade_id, combination, direction, blended_confidence, entry_price,
          exit_price, actual_direction,
-         1 if correct else (0 if correct is not None else None), resolved_at),
+         1 if correct else (0 if correct is not None else None), resolved_at,
+         tracked_item, horizon),
     )
     conn.commit()
     conn.close()
@@ -582,6 +592,75 @@ def get_calibration_by_combination() -> dict[str, dict]:
             "wins": wins,
             "accuracy": round(wins / total * 100, 1) if total else 0.0,
         }
+    return out
+
+
+def get_calibration_by_bucket() -> dict[str, dict]:
+    """Accuracy per (tracked_item, horizon) bucket -> {'item|horizon': {total, wins,
+    accuracy}}. The 'where do we win' dimension: e.g. 'btc|daily' vs 'silver|monthly'.
+    Rows written before the bucket columns existed (NULL item/horizon) are excluded."""
+    conn = _conn()
+    rows = conn.execute(
+        """SELECT tracked_item || '|' || horizon AS bucket,
+                  COUNT(*) AS total,
+                  SUM(CASE WHEN correct=1 THEN 1 ELSE 0 END) AS wins
+           FROM calibration
+           WHERE correct IS NOT NULL AND tracked_item IS NOT NULL
+                 AND horizon IS NOT NULL AND horizon != ''
+           GROUP BY bucket""",
+    ).fetchall()
+    conn.close()
+    out = {}
+    for r in rows:
+        total = r["total"] or 0
+        wins = r["wins"] or 0
+        out[r["bucket"]] = {
+            "total": total,
+            "wins": wins,
+            "accuracy": round(wins / total * 100, 1) if total else 0.0,
+        }
+    return out
+
+
+def open_market_ids() -> list[str]:
+    """Market ids of open (unresolved) positions — the master derives event ladders from
+    these to enforce MAX_OPEN_PER_EVENT."""
+    conn = _conn()
+    rows = conn.execute(
+        """SELECT t.market_id FROM trades t LEFT JOIN outcomes o ON o.trade_id = t.id
+           WHERE o.id IS NULL AND t.status IN ('dry_run','filled','executed')"""
+    ).fetchall()
+    conn.close()
+    return [r["market_id"] for r in rows]
+
+
+def get_performance_breakdown() -> dict:
+    """Trades/wins/realized-PnL grouped by tracked item, by horizon bucket, and by the two
+    combined — the UI's 'where the agent actually makes money' panel."""
+    conn = _conn()
+
+    def _group(expr: str) -> list[dict]:
+        rows = conn.execute(
+            f"""SELECT {expr} AS k,
+                       COUNT(*) AS trades,
+                       SUM(CASE WHEN o.pnl IS NOT NULL THEN 1 ELSE 0 END) AS resolved,
+                       SUM(CASE WHEN o.pnl > 0 THEN 1 ELSE 0 END) AS wins,
+                       ROUND(COALESCE(SUM(o.pnl), 0), 2) AS pnl,
+                       ROUND(COALESCE(SUM(CASE WHEN o.id IS NULL THEN t.amount_usd END), 0), 2)
+                           AS open_exposure
+                FROM trades t LEFT JOIN outcomes o ON o.trade_id = t.id
+                WHERE t.status IN ('dry_run','filled','executed')
+                GROUP BY k ORDER BY pnl DESC""",
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    out = {
+        "by_item": _group("COALESCE(t.tracked_item, '?')"),
+        "by_horizon": _group("COALESCE(NULLIF(t.horizon, ''), 'unknown')"),
+        "by_item_horizon": _group(
+            "COALESCE(t.tracked_item, '?') || ' · ' || COALESCE(NULLIF(t.horizon, ''), 'unknown')"),
+    }
+    conn.close()
     return out
 
 

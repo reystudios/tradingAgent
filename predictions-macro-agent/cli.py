@@ -11,6 +11,7 @@ Kalshi Macro Edge Agent — CLI.
     python cli.py probe                 # print one reading from each agent (Phase-1)
     python cli.py backtest              # replay resolved markets, per combination
     python cli.py calibrate             # per-combination accuracy report
+    python cli.py data export|import    # move learning data between machines (portable file)
     python cli.py verify                # check keys, deps, connectivity
 
 Command structure/verify flow ported from the reference pipeline's cli.py (argparse + rich).
@@ -245,6 +246,34 @@ def cmd_calibrate(args):
     console.print(f"  {r.recommendation}")
 
 
+def cmd_data(args):
+    """Export/import the portable learning snapshot (trades, outcomes, calibration, cached
+    market interpretations) so the agent's track record moves between machines via git."""
+    import data_sync
+    if args.action == "export":
+        res = data_sync.export_data(args.file)
+        console.print(f"[bright_green]Exported[/bright_green] -> {res['path']}")
+        for t, n in res["counts"].items():
+            console.print(f"  {t}: {n} rows")
+        console.print("[dim]This file is gitignored (personal data — never pushed). Copy it "
+                      "to the other machine's data/ folder (e.g. portable drive), then run: "
+                      "python cli.py data import[/dim]")
+    else:
+        import sqlite3
+        try:
+            res = data_sync.import_data(args.file)
+        except FileNotFoundError as e:
+            console.print(f"[red]{e}[/red]")
+            return
+        except sqlite3.Error as e:
+            console.print(f"[red]Import failed ({e}) — the snapshot may be from a newer "
+                          "schema (git pull first) or corrupted. Nothing was committed.[/red]")
+            return
+        console.print(f"[bright_green]Imported[/bright_green] <- {res['path']}")
+        for t, n in res["counts"].items():
+            console.print(f"  {t}: {n} rows now in local DB")
+
+
 def cmd_verify(args):
     import os
     import config
@@ -349,6 +378,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     pc = sub.add_parser("calibrate", help="per-combination accuracy report")
     pc.set_defaults(func=cmd_calibrate)
+
+    pdt = sub.add_parser("data", help="export/import portable learning data (sync machines by file copy)")
+    pdt.add_argument("action", choices=("export", "import"))
+    pdt.add_argument("--file", default=None, help="snapshot path (default data/agent_data.sql)")
+    pdt.set_defaults(func=cmd_data)
 
     pv = sub.add_parser("verify", help="check keys, deps, connectivity")
     pv.set_defaults(func=cmd_verify)
