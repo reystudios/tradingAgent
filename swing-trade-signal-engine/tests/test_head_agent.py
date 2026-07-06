@@ -79,3 +79,87 @@ def test_allow_short_false_never_generates_short_plans():
     watchlist = agent.build_watchlist([_short_eligible_snapshot()], macro_context="war_escalation")
 
     assert not any(p.bias == TradeBias.SHORT for p in watchlist)
+
+
+def _long_eligible_snapshot(atr_percent=4.2) -> MarketSnapshot:
+    # Same shape as head_agent.demo()'s USO example — a real long-eligible setup.
+    return MarketSnapshot(
+        ticker="USO",
+        current_price=78.50,
+        average_volume=5_000_000,
+        atr_percent=atr_percent,
+        sma_20=76.80,
+        sma_50=74.25,
+        sma_200=72.10,
+        rsi=61,
+        relative_strength_vs_spy=3.2,
+        latest_volume=7_000_000,
+    )
+
+
+def test_atr_stop_distance_scales_with_atr_percent_and_multiplier():
+    screener = ScreenerConfig(
+        min_atr_percent=4.0, max_atr_percent=5.0, use_atr_stops=True, atr_stop_multiplier=1.5
+    )
+    agent = HeadAgent(account_config=AccountConfig(account_balance=10_000.0), screener_config=screener)
+    snapshot = _long_eligible_snapshot(atr_percent=4.2)
+
+    expected = 1.5 * (78.50 * 4.2 / 100)
+    assert agent._stop_distance(snapshot) == expected
+
+
+def test_fixed_stop_percent_used_when_atr_stops_disabled():
+    screener = ScreenerConfig(
+        min_atr_percent=4.0, max_atr_percent=5.0, use_atr_stops=False, fixed_stop_percent=0.03
+    )
+    agent = HeadAgent(account_config=AccountConfig(account_balance=10_000.0), screener_config=screener)
+    snapshot = _long_eligible_snapshot()
+
+    assert agent._stop_distance(snapshot) == 78.50 * 0.03
+
+
+def test_long_plan_stop_matches_atr_formula():
+    screener = ScreenerConfig(
+        min_atr_percent=4.0, max_atr_percent=5.0, use_atr_stops=True, atr_stop_multiplier=2.0
+    )
+    agent = HeadAgent(account_config=AccountConfig(account_balance=10_000.0), screener_config=screener)
+    snapshot = _long_eligible_snapshot(atr_percent=4.2)
+
+    watchlist = agent.build_watchlist([snapshot], macro_context="risk_on")
+    plan = next(p for p in watchlist if p.bias == TradeBias.LONG)
+
+    expected_stop = round(snapshot.current_price - 2.0 * (snapshot.current_price * snapshot.atr_percent / 100), 2)
+    assert plan.stop_loss == expected_stop
+
+
+def test_long_plan_reproduces_old_fixed_3_percent_stop_when_atr_stops_disabled():
+    # Regression guard: with the flag off and the old default percent, behavior
+    # must exactly match what every plan produced before ATR-based stops existed.
+    screener = ScreenerConfig(
+        min_atr_percent=4.0, max_atr_percent=5.0, use_atr_stops=False, fixed_stop_percent=0.03
+    )
+    agent = HeadAgent(account_config=AccountConfig(account_balance=10_000.0), screener_config=screener)
+    snapshot = _long_eligible_snapshot()
+
+    watchlist = agent.build_watchlist([snapshot], macro_context="risk_on")
+    plan = next(p for p in watchlist if p.bias == TradeBias.LONG)
+
+    assert plan.stop_loss == round(snapshot.current_price * 0.97, 2)
+
+
+def test_short_plan_stop_matches_atr_formula():
+    screener = ScreenerConfig(
+        min_atr_percent=4.0,
+        max_atr_percent=5.0,
+        use_atr_stops=True,
+        atr_stop_multiplier=1.5,
+        allow_short=True,
+    )
+    agent = HeadAgent(account_config=AccountConfig(account_balance=10_000.0), screener_config=screener)
+    snapshot = _short_eligible_snapshot()
+
+    watchlist = agent.build_watchlist([snapshot], macro_context="war_escalation")
+    plan = next(p for p in watchlist if p.bias == TradeBias.SHORT)
+
+    expected_stop = round(snapshot.current_price + 1.5 * (snapshot.current_price * snapshot.atr_percent / 100), 2)
+    assert plan.stop_loss == expected_stop

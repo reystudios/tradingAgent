@@ -8,9 +8,16 @@ operational/safety/architecture map on top of that.
 ## What this is, right now
 
 An automated equity (and nascent options) trading system for a real Robinhood
-"Agentic" cash account (~$50, account #854181765 — no margin, no short-selling).
-It runs unattended via launchd 4x/day (market_open 9:30, mid_morning 9:45,
-midday 12:00 via synthetic_wheel, power_hour 15:00) in **live** mode today.
+"Agentic" cash account (~$50 real balance, account #854181765 — no margin,
+no short-selling; account is expected to grow, dry-run sizing assumes $300
+via `.env`'s `ACCOUNT_BALANCE` — see Conventions). It runs unattended via
+launchd 4x/day (market_open 9:30, mid_morning 9:45, midday 12:00 via
+synthetic_wheel, power_hour 15:00). **Careful, this is not "live trading" in
+the order-placing sense**: the scheduled jobs pass `--live` to `main.py`
+(real quotes/buying power from Robinhood), but `TRADING_MODE` (`.env`,
+currently `dry_run`) is the only thing that gates whether an order is
+actually placed — check `.env`'s `TRADING_MODE` directly, don't infer it
+from `--live` being present in `slots.yaml`.
 
 ## Safety rules — do not skip these
 
@@ -51,6 +58,11 @@ src/
   scheduler/registry.py      slots.yaml loader — which strategies run for which trigger slot
   scheduler/slots.yaml       the actual schedule registry (human-edited, supports comments)
   strategies/options_wheel.py    options wheel CLI entrypoint (not currently scheduled)
+  backtest/data_loader.py    yfinance start=/end= historical fetch — the only network call in backtest/
+  backtest/fills.py          pure fill/exit simulation on daily OHLC bars (SimulatedTrade)
+  backtest/stats.py          pure win-rate/expectancy/drawdown aggregation (BacktestStats)
+  backtest/engine.py         day-by-day walk-forward loop, reuses HeadAgent.build_watchlist() as-is
+  backtest/run_backtest.py   CLI: --tickers --start --end [--sweep field=v1,v2,...] [--account-balance]
   main.py                    equity swing-scan entrypoint (dry-run default, --live flag)
   synthetic_wheel.py         equity wheel-style strategy — ACTIVELY SCHEDULED (midday)
   etf_scalper.py             leveraged TQQQ/SOXL scalper — not scheduled (disabled, high-risk)
@@ -58,8 +70,36 @@ src/
 ```
 
 Currently scheduled (see `scheduler/slots.yaml`): equity swing scan (`main.py`)
-and `synthetic_wheel.py`. Options wheel, ETF scalper, and the scalp daemon exist
-but are deliberately not wired into any slot yet (small-account risk profile).
+and `synthetic_wheel.py`. Options wheel, ETF scalper, the scalp daemon, and
+`backtest/` exist but are deliberately not wired into any slot — `backtest/`
+is an on-demand CLI tool by design (historical, not a live trigger), the
+others are disabled on small-account risk grounds.
+
+## Backtesting
+
+`backtest/engine.py` walks forward day-by-day per ticker and calls the real
+`HeadAgent.build_watchlist()` on each day with no open position — it does not
+re-implement the filter/scoring/sizing chain, so any change to `head_agent.py`
+is automatically reflected here. Fill/exit is simulated on daily OHLC only (no
+intraday data): entry fills the first day `High`/`Low` reaches the trigger
+(discarded if not filled within 5 trading days), exit resolves against
+stop/target_1 over the next 20 trading days (stop wins if both are touched on
+the same bar; force-closed as `time_stop` if neither hits). It intentionally
+does not model portfolio-level concurrency (`max_open_trades`, shared cash) —
+it answers "does this rule set have positive per-trade expectancy," not "what
+would my account curve have looked like."
+
+```
+cd swing-trade-signal-engine/src
+python3 -m backtest.run_backtest --tickers F,SOFI,AAL --start 2024-01-01 --end 2025-01-01
+python3 -m backtest.run_backtest --tickers F,SOFI,AAL --start 2024-01-01 --end 2025-01-01 \
+    --sweep min_reward_to_risk=1.0,1.5,2.0   # compares ScreenerConfig variants, one row per value
+```
+
+Output: console summary + CSV under `output/backtests/` (gitignored, same as
+`output/` generally). Never imports `OrderGateway`/`RobinhoodMCPClient` — a
+backtest run cannot place a real order or open a live connection, structurally,
+regardless of `TRADING_MODE`.
 
 ## Conventions
 
@@ -76,12 +116,19 @@ but are deliberately not wired into any slot yet (small-account risk profile).
   yfinance (the dry-run chain source) has no concept of it.
 - Startup banners print the resolved trading mode *after* `OrderGateway` has
   resolved it (not the raw CLI flag) — the CLI flag and env var can disagree.
+- `.env`'s `ACCOUNT_BALANCE` is a **dry-run-only** value — `main.py --live`
+  always overrides `AccountConfig.account_balance` with real fetched buying
+  power via `dataclasses.replace(...)`, so this never affects live sizing.
+  Currently `300` (bumped from the real `~$50` balance, anticipating a
+  top-up) — safe to change freely, it only changes dry-run report/backtest
+  math. `run_backtest.py`'s `--account-balance` overrides it per-run without
+  touching `.env` at all.
 
 ## Testing
 
 ```
 cd swing-trade-signal-engine
-python3 -m pytest tests/ -q          # 49 tests, should all pass
+python3 -m pytest tests/ -q          # 61 tests, should all pass
 ```
 
 Tests live in `tests/`, fixtures in `tests/fixtures/`. `test_dispatch_preconditions.py`
@@ -93,11 +140,58 @@ against the real `output/orchestrator.log` in new tests.
 Pyrefly (not Pylance) — config at `pyrefly.toml` (`search-path`/`python-interpreter-path`
 keys, its own schema distinct from VS Code's Python extension settings).
 
+## Shipped
+
+- **Backtesting infrastructure** (`backtest/`, see above) — was priority 1 of
+  the backlog below. Nothing in `head_agent.py` changed to build it; it
+  measures today's exact rules, doesn't alter them.
+- **ATR-based/volatility-scaled stops** — was priority 2. `ScreenerConfig.use_atr_stops`
+  (default `True`) + `atr_stop_multiplier` (default `3.0`), computed in
+  `HeadAgent._stop_distance`. Fixed 3% flat stop kept as an opt-out
+  (`use_atr_stops=False`, `fixed_stop_percent=0.03`). Validated via
+  `backtest/run_backtest.py --sweep atr_stop_multiplier=1.0,1.5,2.0,2.5,3.0,3.5,4.0,5.0`
+  over the 13 curated tickers, 2023-2025: fixed-3% baseline was ~breakeven
+  (+0.01R expectancy, 225 trades, 33.8R max drawdown); 3.0x ATR: +0.19R
+  expectancy, 96 trades, 10.7R max drawdown, ~16-day avg hold. Wider
+  multipliers (3.5x+) had marginally better expectancy but a shrinking,
+  less-trustworthy sample (down to ~80 trades) and 3+ week holds — 3.0
+  was chosen as the balance point, not the single best-looking number.
+
 ## Known backlog (deferred, do not start without the user revisiting)
 
-- ATR-based/volatility-scaled stops (currently fixed-percentage)
-- Backtesting infrastructure
-- Real market-regime filter
-- Earnings-date awareness for the equity swing engine (options wheel already has it)
+Priority order, per a "would a pro agree with these rules" review. Each of
+these should be validated/tuned via `backtest/run_backtest.py --sweep` (now
+that it exists) rather than guessed — sweep, pick the winner by expectancy-in-R
+(win rate/drawdown as tie-breakers), update the dataclass default, keep the
+toggle so it's never silently re-hardcoded:
+
+1. **Real market-regime filter.** `macro_context` is currently just a
+   hand-typed CLI string (e.g. "risk_off") that nudges the score — it doesn't
+   derive from actual market data and doesn't block anything. Should gate new
+   longs on whether SPY itself is in an uptrend (e.g. close > SMA50 > SMA200).
+2. **Earnings-date awareness for the equity swing engine** (options wheel
+   already has an earnings blackout via `calendar_client.py`; `main.py` /
+   `head_agent.py` swing scanner does not — real gap risk from holding through
+   an earnings report). Note: `CalendarClient.ticker_next_earnings_date()` is
+   wall-clock-bound (no `as_of` param), so this gate can't be validated inside
+   the historical `backtest/` walk-forward loop — ship as a live-only feature,
+   verify with mocked-`CalendarClient` unit tests (mirror
+   `test_options_agent.py`'s earnings-blackout tests).
+3. **Revisit the RSI band (45-70).** Excluding RSI>70 throws out genuinely
+   strong momentum in a trend-following system — "overbought" isn't "about to
+   reverse" in a real uptrend. Consider allowing entries into RSI 70-85.
 - Paper trading loop to tune the algorithm before scaling position sizes
 - An actual LLM-reasoning decision layer (parked — not committed to)
+
+Minor, non-blocking cleanup flagged by code review but deliberately deferred
+(none affect correctness): `run_backtest.py`'s CSV writer duplicates
+`reports/generate_watchlist.py`'s pattern instead of sharing it; `fills.py`'s
+long/short branches in `_find_fill_index`/`_resolve_exit` could share one
+directional comparison; `run_backtest.py`'s `--sweep` vs. plain-run branches
+in `main()` are near-duplicates; `backtest/engine.py` recomputes indicators
+over the full growing window every simulated day (correct, but O(n²) per
+ticker — fine at current scale, would matter for very long/many-ticker runs).
+
+Position sizing (`min(risk-based shares, concentration-cap shares)`) and the
+liquidity/trend base filters are considered solid as-is — not part of this
+backlog.

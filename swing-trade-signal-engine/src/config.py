@@ -29,6 +29,9 @@ def load_screener_config() -> ScreenerConfig:
         min_average_volume=int(os.getenv("MIN_AVERAGE_VOLUME", "500000")),
         min_reward_to_risk=float(os.getenv("MIN_REWARD_TO_RISK", "1.5")),
         allow_short=os.getenv("ALLOW_SHORT_SELLING", "true").lower() == "true",
+        use_atr_stops=os.getenv("USE_ATR_STOPS", "true").lower() == "true",
+        atr_stop_multiplier=float(os.getenv("ATR_STOP_MULTIPLIER", "3.0")),
+        fixed_stop_percent=float(os.getenv("FIXED_STOP_PERCENT", "0.03")),
     )
 
 

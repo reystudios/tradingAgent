@@ -68,6 +68,23 @@ class ScreenerConfig:
     # accounts with short-selling approval can. Set False for cash accounts so
     # build_watchlist never generates a SHORT plan that the broker would reject.
     allow_short: bool = True
+    # Stop-loss basis: ATR-scaled (True, default) vs. a flat percent of price
+    # (False, the old behavior, kept as an opt-out). 3.0 chosen by
+    # backtest/run_backtest.py --sweep atr_stop_multiplier=... over 13
+    # curated tickers, 2023-2025: fixed-3% baseline was ~breakeven (+0.01R
+    # expectancy, 33.8R max drawdown); 3.0x ATR: +0.19R expectancy, 10.7R max
+    # drawdown, 96 trades, ~16-day avg hold — see CLAUDE.md "Shipped".
+    # ATR-in-dollars is backed out of atr_percent — see
+    # MarketSnapshot.atr_percent, always non-None by construction.
+    use_atr_stops: bool = True
+    atr_stop_multiplier: float = 3.0
+    fixed_stop_percent: float = 0.03
+
+    def __post_init__(self) -> None:
+        if self.atr_stop_multiplier <= 0:
+            raise ValueError("atr_stop_multiplier must be > 0 (a non-positive stop distance divides by zero downstream)")
+        if self.fixed_stop_percent <= 0:
+            raise ValueError("fixed_stop_percent must be > 0 (a non-positive stop distance divides by zero downstream)")
 
 
 @dataclass(frozen=True)
@@ -193,7 +210,7 @@ class HeadAgent:
             return None
 
         entry = round(snapshot.current_price * 1.01, 2)
-        stop = round(snapshot.current_price * 0.97, 2)
+        stop = round(snapshot.current_price - self._stop_distance(snapshot), 2)
         target_1 = round(entry + ((entry - stop) * 1.75), 2)
         target_2 = round(entry + ((entry - stop) * 2.5), 2)
 
@@ -234,7 +251,7 @@ class HeadAgent:
             return None
 
         entry = round(snapshot.current_price * 0.99, 2)
-        stop = round(snapshot.current_price * 1.03, 2)
+        stop = round(snapshot.current_price + self._stop_distance(snapshot), 2)
         target_1 = round(entry - ((stop - entry) * 1.75), 2)
         target_2 = round(entry - ((stop - entry) * 2.5), 2)
 
@@ -264,6 +281,19 @@ class HeadAgent:
             ),
             invalidation="Price reclaims VWAP/resistance and holds above the stop area.",
         )
+
+    def _stop_distance(self, snapshot: MarketSnapshot) -> float:
+        """
+        Dollar distance from current price to the stop, before rounding/direction.
+        ATR-scaled by default (atr_stop_multiplier x ATR-in-dollars, backed out of
+        atr_percent since MarketSnapshot never stores a raw dollar ATR); falls back
+        to a flat fixed_stop_percent of price when use_atr_stops is False.
+        """
+        config = self.screener_config
+        if config.use_atr_stops:
+            atr_dollar = snapshot.current_price * snapshot.atr_percent / 100
+            return config.atr_stop_multiplier * atr_dollar
+        return snapshot.current_price * config.fixed_stop_percent
 
     def _has_long_trend_strength(self, snapshot: MarketSnapshot) -> bool:
         """Basic long trend validation."""
