@@ -28,6 +28,44 @@ from config import (
 from reports.generate_watchlist import save_watchlist
 
 
+def _check_market_regime() -> bool | None:
+    """
+    Whether SPY itself is in an uptrend right now — see
+    indicators.calculations.is_market_in_uptrend. Returns None (unknown, never
+    blocks anything) if the SPY fetch itself fails, so a transient network/API
+    hiccup on this one independent check can't take down the whole scan.
+    """
+    import yfinance as yf
+
+    from indicators.calculations import is_market_in_uptrend
+
+    try:
+        spy_df = yf.Ticker("SPY").history(period="1y")
+        if spy_df.empty:
+            return None
+        return is_market_in_uptrend(spy_df)
+    except Exception as e:
+        print(f"[regime] Could not fetch SPY for market-regime check: {e}")
+        return None
+
+
+def _format_regime_status(market_in_uptrend: bool | None, use_regime_filter: bool) -> str:
+    """
+    Human-readable regime line that's honest about whether this is actually
+    gating anything — printing "SPY NOT in an uptrend" with no qualifier would
+    read as active risk management even when use_regime_filter is off (the
+    default) and nothing is actually being blocked.
+    """
+    if market_in_uptrend is None:
+        state = "unknown (SPY fetch failed)"
+    elif market_in_uptrend:
+        state = "SPY in an uptrend"
+    else:
+        state = "SPY NOT in an uptrend"
+    gate_note = "blocking new longs" if use_regime_filter else "informational only, filter is OFF"
+    return f"Market regime   : {state} ({gate_note})"
+
+
 def _discover_extra_tickers(base_tickers: list[str]) -> list[str]:
     """Fresh, ephemeral candidate tickers for today only — see data/ticker_discovery.py."""
     from data.calendar_client import CalendarClient
@@ -73,9 +111,12 @@ async def run_dry(tickers: list[str], macro_context: str, force_shares: int | No
     for s in snapshots:
         print(f"  {s.ticker:6s}  price=${s.current_price:.2f}  ATR%={s.atr_percent:.2f}  avgVol={s.average_volume:,}")
 
+    market_in_uptrend = _check_market_regime()
+    print(_format_regime_status(market_in_uptrend, screener.use_regime_filter))
+
     print("\n[2/3] Screening and scoring setups...")
     agent = HeadAgent(account_config=account, screener_config=screener)
-    watchlist = agent.build_watchlist(snapshots, macro_context=macro_context)
+    watchlist = agent.build_watchlist(snapshots, macro_context=macro_context, market_in_uptrend=market_in_uptrend)
 
     if not watchlist:
         print("\nNo setups passed the screener. Try widening ATR% range or adding more tickers.")
@@ -157,9 +198,12 @@ async def run_live(tickers: list[str], macro_context: str, force_shares: int | N
         for s in snapshots:
             print(f"  {s.ticker:6s}  price=${s.current_price:.2f}  ATR%={s.atr_percent:.2f}  avgVol={s.average_volume:,}")
 
+        market_in_uptrend = _check_market_regime()
+        print(_format_regime_status(market_in_uptrend, screener.use_regime_filter))
+
         print("\n[3/4] Screening and scoring setups...")
         agent = HeadAgent(account_config=account, screener_config=screener)
-        watchlist = agent.build_watchlist(snapshots, macro_context=macro_context)
+        watchlist = agent.build_watchlist(snapshots, macro_context=macro_context, market_in_uptrend=market_in_uptrend)
 
         if not watchlist:
             print("\nNo setups passed the screener. No trades placed.")

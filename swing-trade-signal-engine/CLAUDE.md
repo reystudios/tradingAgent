@@ -128,7 +128,7 @@ regardless of `TRADING_MODE`.
 
 ```
 cd swing-trade-signal-engine
-python3 -m pytest tests/ -q          # 61 tests, should all pass
+python3 -m pytest tests/ -q          # 75 tests, should all pass
 ```
 
 Tests live in `tests/`, fixtures in `tests/fixtures/`. `test_dispatch_preconditions.py`
@@ -156,6 +156,17 @@ keys, its own schema distinct from VS Code's Python extension settings).
   multipliers (3.5x+) had marginally better expectancy but a shrinking,
   less-trustworthy sample (down to ~80 trades) and 3+ week holds — 3.0
   was chosen as the balance point, not the single best-looking number.
+- **Real market-regime filter** — was priority 3. `ScreenerConfig.use_regime_filter`
+  (default `True`) hard-gates new longs via `is_market_in_uptrend`
+  (`indicators/calculations.py`: SPY close > SMA50 > SMA200), computed in
+  `main.py`'s `_check_market_regime()` for live/dry-run and per-day (cached,
+  shared across tickers) in `backtest/engine.py`. Distinct from and additive
+  to `macro_context`, which still only nudges score. Validated via
+  `backtest/run_backtest.py --sweep use_regime_filter=True,False`: off gave
+  +0.19R expectancy/10.7R max drawdown (96 trades); on gave +0.17R/7.9R
+  drawdown (83 trades) — chosen for the ~26% drawdown cut over the small
+  expectancy giveback, matching the small-account avoid-blowups philosophy;
+  this one was a closer call than the ATR-stop sweep, not a clean win.
 
 ## Known backlog (deferred, do not start without the user revisiting)
 
@@ -165,11 +176,7 @@ that it exists) rather than guessed — sweep, pick the winner by expectancy-in-
 (win rate/drawdown as tie-breakers), update the dataclass default, keep the
 toggle so it's never silently re-hardcoded:
 
-1. **Real market-regime filter.** `macro_context` is currently just a
-   hand-typed CLI string (e.g. "risk_off") that nudges the score — it doesn't
-   derive from actual market data and doesn't block anything. Should gate new
-   longs on whether SPY itself is in an uptrend (e.g. close > SMA50 > SMA200).
-2. **Earnings-date awareness for the equity swing engine** (options wheel
+1. **Earnings-date awareness for the equity swing engine** (options wheel
    already has an earnings blackout via `calendar_client.py`; `main.py` /
    `head_agent.py` swing scanner does not — real gap risk from holding through
    an earnings report). Note: `CalendarClient.ticker_next_earnings_date()` is
@@ -177,7 +184,7 @@ toggle so it's never silently re-hardcoded:
    the historical `backtest/` walk-forward loop — ship as a live-only feature,
    verify with mocked-`CalendarClient` unit tests (mirror
    `test_options_agent.py`'s earnings-blackout tests).
-3. **Revisit the RSI band (45-70).** Excluding RSI>70 throws out genuinely
+2. **Revisit the RSI band (45-70).** Excluding RSI>70 throws out genuinely
    strong momentum in a trend-following system — "overbought" isn't "about to
    reverse" in a real uptrend. Consider allowing entries into RSI 70-85.
 - Paper trading loop to tune the algorithm before scaling position sizes
@@ -191,6 +198,12 @@ directional comparison; `run_backtest.py`'s `--sweep` vs. plain-run branches
 in `main()` are near-duplicates; `backtest/engine.py` recomputes indicators
 over the full growing window every simulated day (correct, but O(n²) per
 ticker — fine at current scale, would matter for very long/many-ticker runs).
+`main.py`'s `_check_market_regime()` fetches SPY independently from the
+per-ticker snapshot fetch that already pulls SPY for relative-strength
+moments earlier in the same run (2x yfinance calls per scan) — deliberately
+not threaded through `MarketDataProvider`'s protocol, since that would mean
+changing both `MarketDataClient`/`RobinhoodMCPClient` for a fairly small
+payoff.
 
 Position sizing (`min(risk-based shares, concentration-cap shares)`) and the
 liquidity/trend base filters are considered solid as-is — not part of this

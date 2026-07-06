@@ -79,6 +79,15 @@ class ScreenerConfig:
     use_atr_stops: bool = True
     atr_stop_multiplier: float = 3.0
     fixed_stop_percent: float = 0.03
+    # Hard gate on new longs when the broader market (SPY) isn't in an uptrend
+    # — see indicators/calculations.py's is_market_in_uptrend. Validated via
+    # backtest/run_backtest.py --sweep use_regime_filter=True,False over the 13
+    # curated tickers, 2023-2025: off gave +0.19R expectancy/10.7R max drawdown
+    # (96 trades); on gave +0.17R/7.9R drawdown (83 trades) — chosen for the
+    # ~26% drawdown cut given the small-account, avoid-blowups philosophy, even
+    # though "off" edges it on raw expectancy. Distinct from `macro_context`,
+    # which only nudges score and is never a hard gate.
+    use_regime_filter: bool = True
 
     def __post_init__(self) -> None:
         if self.atr_stop_multiplier <= 0:
@@ -151,7 +160,9 @@ class HeadAgent:
     def build_watchlist(
         self,
         snapshots: List[MarketSnapshot],
+        *,
         macro_context: Optional[str] = None,
+        market_in_uptrend: Optional[bool] = None,
         limit: int = 5,
     ) -> List[TradePlan]:
         """
@@ -161,18 +172,25 @@ class HeadAgent:
             snapshots: Precomputed market snapshots for candidate tickers.
             macro_context: Optional macro note, such as "risk_off", "oil_shock",
                 "ai_bubble_pressure", or "normal".
+            market_in_uptrend: Whether the broader market (SPY) is itself in an
+                uptrend — see indicators.calculations.is_market_in_uptrend.
+                `None` means unknown/not supplied and never blocks anything
+                (matches every other optional signal in this class); only
+                blocks new longs when it's explicitly `False` *and*
+                `screener_config.use_regime_filter` is enabled.
             limit: Maximum number of trade plans to return.
 
         Returns:
             Ranked trade plans that passed risk and setup filters.
         """
         candidates: List[TradePlan] = []
+        regime_blocks_longs = self.screener_config.use_regime_filter and market_in_uptrend is False
 
         for snapshot in snapshots:
             if not self._passes_base_filters(snapshot):
                 continue
 
-            long_plan = self._create_long_plan(snapshot, macro_context)
+            long_plan = None if regime_blocks_longs else self._create_long_plan(snapshot, macro_context)
             short_plan = (
                 self._create_short_plan(snapshot, macro_context)
                 if self.screener_config.allow_short

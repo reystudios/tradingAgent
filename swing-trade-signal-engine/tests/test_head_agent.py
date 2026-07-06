@@ -147,6 +147,48 @@ def test_long_plan_reproduces_old_fixed_3_percent_stop_when_atr_stops_disabled()
     assert plan.stop_loss == round(snapshot.current_price * 0.97, 2)
 
 
+def test_regime_filter_disabled_does_not_block_longs():
+    # With use_regime_filter explicitly off, even an explicit "not in an
+    # uptrend" signal must not block anything -- validated via backtest sweep
+    # to default True (see CLAUDE.md), but the opt-out must still work.
+    screener = ScreenerConfig(min_atr_percent=4.0, max_atr_percent=5.0, use_regime_filter=False)
+    agent = HeadAgent(account_config=AccountConfig(account_balance=10_000.0), screener_config=screener)
+
+    watchlist = agent.build_watchlist([_long_eligible_snapshot()], market_in_uptrend=False)
+
+    assert any(p.bias == TradeBias.LONG for p in watchlist)
+
+
+def test_regime_filter_blocks_longs_when_market_not_in_uptrend():
+    screener = ScreenerConfig(min_atr_percent=4.0, max_atr_percent=5.0, use_regime_filter=True)
+    agent = HeadAgent(account_config=AccountConfig(account_balance=10_000.0), screener_config=screener)
+
+    watchlist = agent.build_watchlist([_long_eligible_snapshot()], market_in_uptrend=False)
+
+    assert not any(p.bias == TradeBias.LONG for p in watchlist)
+
+
+def test_regime_filter_allows_longs_when_market_in_uptrend():
+    screener = ScreenerConfig(min_atr_percent=4.0, max_atr_percent=5.0, use_regime_filter=True)
+    agent = HeadAgent(account_config=AccountConfig(account_balance=10_000.0), screener_config=screener)
+
+    watchlist = agent.build_watchlist([_long_eligible_snapshot()], market_in_uptrend=True)
+
+    assert any(p.bias == TradeBias.LONG for p in watchlist)
+
+
+def test_regime_filter_unknown_signal_does_not_block_longs():
+    # market_in_uptrend=None means "unknown" (e.g. the SPY fetch failed) --
+    # must never block, same null-handling convention as every other optional
+    # signal on MarketSnapshot/build_watchlist.
+    screener = ScreenerConfig(min_atr_percent=4.0, max_atr_percent=5.0, use_regime_filter=True)
+    agent = HeadAgent(account_config=AccountConfig(account_balance=10_000.0), screener_config=screener)
+
+    watchlist = agent.build_watchlist([_long_eligible_snapshot()], market_in_uptrend=None)
+
+    assert any(p.bias == TradeBias.LONG for p in watchlist)
+
+
 def test_short_plan_stop_matches_atr_formula():
     screener = ScreenerConfig(
         min_atr_percent=4.0,

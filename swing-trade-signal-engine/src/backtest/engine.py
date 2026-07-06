@@ -20,7 +20,7 @@ import pandas as pd
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from agents.head_agent import AccountConfig, HeadAgent, MarketSnapshot, ScreenerConfig
-from indicators.calculations import calculate_indicators, calculate_relative_strength
+from indicators.calculations import calculate_indicators, calculate_relative_strength, is_market_in_uptrend
 
 from . import data_loader
 from .fills import SimulatedTrade, simulate_trade
@@ -56,12 +56,16 @@ def run_walk_forward(
 
     agent = HeadAgent(account_config=account_config, screener_config=screener_config)
     trades: List[SimulatedTrade] = []
+    # SPY's regime state depends only on the day, not the ticker being walked —
+    # shared across every ticker's loop below so it's computed once per day
+    # rather than once per (ticker, day) pair.
+    regime_cache: Dict[pd.Timestamp, bool] = {}
 
     for ticker in tickers:
         df = price_data.get(ticker)
         if df is None or df.empty:
             continue
-        trades.extend(_walk_ticker(agent, ticker, df, spy_df, start, end, macro_context))
+        trades.extend(_walk_ticker(agent, ticker, df, spy_df, start, end, macro_context, regime_cache))
 
     return trades
 
@@ -74,6 +78,7 @@ def _walk_ticker(
     start: datetime.date,
     end: datetime.date,
     macro_context: Optional[str],
+    regime_cache: Dict[pd.Timestamp, bool],
 ) -> List[SimulatedTrade]:
     trades: List[SimulatedTrade] = []
     start_ts = _as_index_timestamp(start, df)
@@ -87,11 +92,21 @@ def _walk_ticker(
             continue  # one open position per ticker at a time
 
         day_idx = _position_of(df, day)
-        snapshot = _build_snapshot(ticker, df, spy_df, day_idx)
+        if day not in spy_df.index:
+            continue
+        spy_window = spy_df.iloc[: _position_of(spy_df, day) + 1]
+
+        snapshot = _build_snapshot(ticker, df, spy_window, day_idx)
         if snapshot is None:
             continue
 
-        watchlist = agent.build_watchlist([snapshot], macro_context=macro_context, limit=1)
+        if day not in regime_cache:
+            regime_cache[day] = is_market_in_uptrend(spy_window)
+        market_in_uptrend = regime_cache[day]
+
+        watchlist = agent.build_watchlist(
+            [snapshot], macro_context=macro_context, market_in_uptrend=market_in_uptrend, limit=1
+        )
         if not watchlist:
             continue
 
@@ -122,17 +137,11 @@ def _position_of(df: pd.DataFrame, day: pd.Timestamp) -> int:
 
 
 def _build_snapshot(
-    ticker: str, df: pd.DataFrame, spy_df: pd.DataFrame, day_idx: int
+    ticker: str, df: pd.DataFrame, spy_window: pd.DataFrame, day_idx: int
 ) -> Optional[MarketSnapshot]:
     window = df.iloc[: day_idx + 1]
     if len(window) < MIN_LOOKBACK_ROWS:
         return None  # not enough history yet for sma_200 to be meaningful
-
-    day = df.index[day_idx]
-    if day not in spy_df.index:
-        return None
-    spy_idx = _position_of(spy_df, day)
-    spy_window = spy_df.iloc[: spy_idx + 1]
 
     indicators = calculate_indicators(window)
     if indicators["atr_percent"] is None:

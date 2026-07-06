@@ -98,6 +98,28 @@ def calculate_indicators(df: pd.DataFrame) -> dict[str, float | None]:
     }
 
 
+def is_market_in_uptrend(spy_df: pd.DataFrame) -> bool:
+    """
+    Real market-regime gate: SPY's own close above its 50-day average, which is
+    itself above its 200-day average — a two-part trend confirmation (price
+    above the intermediate trend, intermediate trend above the long-term
+    trend), avoiding both "just above SMA50" whipsaw and "above SMA200 but
+    SMA50 still falling" false positives.
+
+    Fails closed (returns False) if there isn't enough history for sma_50/
+    sma_200 to be non-None — never fabricate a bullish signal from insufficient
+    data.
+    """
+    indicators = calculate_indicators(spy_df)
+    sma_50 = indicators["sma_50"]
+    sma_200 = indicators["sma_200"]
+    if sma_50 is None or sma_200 is None:
+        return False
+
+    current_close = float(spy_df["Close"].iloc[-1])
+    return current_close > sma_50 > sma_200
+
+
 def calculate_relative_strength(ticker_df: pd.DataFrame, spy_df: pd.DataFrame) -> float:
     """
     Calculate 3-month performance difference between the ticker and SPY.

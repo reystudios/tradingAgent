@@ -32,6 +32,7 @@ def load_screener_config() -> ScreenerConfig:
         use_atr_stops=os.getenv("USE_ATR_STOPS", "true").lower() == "true",
         atr_stop_multiplier=float(os.getenv("ATR_STOP_MULTIPLIER", "3.0")),
         fixed_stop_percent=float(os.getenv("FIXED_STOP_PERCENT", "0.03")),
+        use_regime_filter=os.getenv("USE_REGIME_FILTER", "true").lower() == "true",
     )
 
 
