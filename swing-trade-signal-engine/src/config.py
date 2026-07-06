@@ -33,6 +33,8 @@ def load_screener_config() -> ScreenerConfig:
         atr_stop_multiplier=float(os.getenv("ATR_STOP_MULTIPLIER", "3.0")),
         fixed_stop_percent=float(os.getenv("FIXED_STOP_PERCENT", "0.03")),
         use_regime_filter=os.getenv("USE_REGIME_FILTER", "true").lower() == "true",
+        rsi_lower_bound=float(os.getenv("RSI_LOWER_BOUND", "45.0")),
+        rsi_upper_bound=float(os.getenv("RSI_UPPER_BOUND", "85.0")),
     )
 
 

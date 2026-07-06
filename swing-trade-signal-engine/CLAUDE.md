@@ -128,7 +128,7 @@ regardless of `TRADING_MODE`.
 
 ```
 cd swing-trade-signal-engine
-python3 -m pytest tests/ -q          # 75 tests, should all pass
+python3 -m pytest tests/ -q          # 84 tests, should all pass
 ```
 
 Tests live in `tests/`, fixtures in `tests/fixtures/`. `test_dispatch_preconditions.py`
@@ -167,6 +167,18 @@ keys, its own schema distinct from VS Code's Python extension settings).
   drawdown (83 trades) — chosen for the ~26% drawdown cut over the small
   expectancy giveback, matching the small-account avoid-blowups philosophy;
   this one was a closer call than the ATR-stop sweep, not a clean win.
+- **Widened RSI band** — was priority 4/last item of the backlog below.
+  `ScreenerConfig.rsi_lower_bound`/`rsi_upper_bound` (default `45.0`/`85.0`),
+  used in `HeadAgent._has_long_trend_strength` to decide whether RSI counts
+  as "constructive" for a long setup. Old hardcoded band was 45-70 — excluding
+  RSI>70 threw out genuine momentum in a trend-following system ("overbought"
+  isn't "about to reverse" in a real uptrend). Validated via
+  `backtest/run_backtest.py --sweep rsi_upper_bound=70,75,80,85` over the 13
+  curated tickers, 2023-2025 (ATR stops 3.0x and the regime filter both on):
+  70 gave +0.17R expectancy/7.91R max drawdown/83 trades; 85 gave +0.22R/6.07R/93
+  trades — unlike the ATR-stop and regime-filter sweeps, this was a clean win
+  across every metric (expectancy, win rate, drawdown, trade count), not a
+  tradeoff.
 
 ## Known backlog (deferred, do not start without the user revisiting)
 
@@ -184,9 +196,45 @@ toggle so it's never silently re-hardcoded:
    the historical `backtest/` walk-forward loop — ship as a live-only feature,
    verify with mocked-`CalendarClient` unit tests (mirror
    `test_options_agent.py`'s earnings-blackout tests).
-2. **Revisit the RSI band (45-70).** Excluding RSI>70 throws out genuinely
-   strong momentum in a trend-following system — "overbought" isn't "about to
-   reverse" in a real uptrend. Consider allowing entries into RSI 70-85.
+2. **Directional long options (buy calls/puts off the swing signal) —
+   researched, not started.** The wheel (`OptionsAgent`/`options_wheel.py`) is
+   the only options code that exists: single-leg `sell_to_open` CSP/CC,
+   delta-only approximation (Black-Scholes, no gamma/theta/vega, no IV rank),
+   needs collateral this account size doesn't have. `HeadAgent.build_watchlist()`'s
+   LONG/SHORT swing signal (already backtested/validated) is never wired into
+   any options code today — `main.py` (equity) and `options_wheel.py` (options)
+   are fully disjoint pipelines.
+   - **The idea**: use the swing signal's directional bias as the entry
+     trigger for a long call (LONG bias) or long put (SHORT bias) instead of
+     buying/shorting shares. Still single-leg (`buy_to_open`), which
+     `OrderGateway.place_option_order`/`RobinhoodMCPClient.execute_option_trade`
+     already support in shape — only the wheel's `sell_to_open` is ever
+     produced today. New work needed: (a) glue from `TradePlan` →
+     `OptionsDataClient.get_chain()` → strike/expiration selection, (b)
+     premium-based position sizing (contracts × premium ≤ max_dollar_risk —
+     simpler than equity sizing since max loss is capped by construction, no
+     stop-slippage risk), (c) a delta-target decision for buying (cheaper/
+     farther-OTM ~0.30-0.40 delta = more leverage/lower win rate, vs. pricier/
+     closer-to-ITM ~0.60-0.70 delta = "stock replacement"/higher win rate —
+     needs sweep-testing, not a guess).
+   - **The hard limitation**: no real historical-options backtest is
+     possible — yfinance only exposes today's live chain, never historical
+     ones. The only honest fallback is a *synthetic* backtest: replay
+     historical underlying prices (already fetched by `backtest/data_loader.py`)
+     and reprice a hypothetical option day-by-day via Black-Scholes (extending
+     the existing `approximate_delta` math in `options_data_client.py` to
+     full option pricing), using a fixed IV assumption or realized volatility
+     as an IV proxy since historical IV isn't available either. Directionally
+     useful but explicitly less trustworthy than the equity backtest.
+   - **Explicit non-existent pieces** (confirmed via full-file reads, so a
+     future session doesn't have to re-check): no multi-leg/spread support
+     anywhere (Robinhood's `legs` field is structurally a list but every call
+     site here populates exactly one); no IV rank/percentile; no
+     gamma/theta/vega; no live Robinhood-native chain usage (`options_wheel.py`
+     sources strikes from yfinance even in `--live` mode); no automatic
+     CSP/CC phase selection; zero test coverage for
+     `options_data_client.py`/`options_wheel.py` CLI/`robinhood_mcp_client.py`'s
+     option methods/`OrderGateway.place_option_order`.
 - Paper trading loop to tune the algorithm before scaling position sizes
 - An actual LLM-reasoning decision layer (parked — not committed to)
 

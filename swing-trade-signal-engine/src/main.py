@@ -17,7 +17,7 @@ import sys
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-from agents.head_agent import HeadAgent
+from agents.head_agent import HeadAgent, regime_blocks_longs
 from config import (
     FINNHUB_API_KEY,
     ROBINHOOD_MCP_URL,
@@ -62,7 +62,14 @@ def _format_regime_status(market_in_uptrend: bool | None, use_regime_filter: boo
         state = "SPY in an uptrend"
     else:
         state = "SPY NOT in an uptrend"
-    gate_note = "blocking new longs" if use_regime_filter else "informational only, filter is OFF"
+
+    is_actually_blocking = regime_blocks_longs(use_regime_filter, market_in_uptrend)
+    if is_actually_blocking:
+        gate_note = "blocking new longs"
+    elif use_regime_filter:
+        gate_note = "not blocking — market is up" if market_in_uptrend else "not blocking — regime unknown"
+    else:
+        gate_note = "informational only, filter is OFF"
     return f"Market regime   : {state} ({gate_note})"
 
 

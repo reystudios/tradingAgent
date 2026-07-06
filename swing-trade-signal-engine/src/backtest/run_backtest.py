@@ -141,12 +141,20 @@ def main() -> None:
 
         for raw_value in raw_values.split(","):
             value = _coerce(current_value, raw_value)
-            screener_config = dataclasses.replace(base_screener, **{field_name: value})
+            label = f"{field_name}={raw_value}"
+            try:
+                screener_config = dataclasses.replace(base_screener, **{field_name: value})
+            except ValueError as e:
+                # A cross-field ScreenerConfig invariant (e.g. rsi_lower_bound <
+                # rsi_upper_bound) can be violated by a single-field sweep. Skip
+                # just this variant rather than losing every already-computed
+                # variant's results below.
+                print(f"Skipping variant {label}: {e}")
+                continue
             trades = run_walk_forward(
                 tickers, start, end, account_config, screener_config, args.macro, price_data
             )
             stats = compute_stats(trades)
-            label = f"{field_name}={raw_value}"
             print_summary(label, stats)
             summary_rows.append({"variant": label, **dataclasses.asdict(stats)})
 

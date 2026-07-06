@@ -1,3 +1,7 @@
+import dataclasses
+
+import pytest
+
 from agents.head_agent import AccountConfig, HeadAgent, MarketSnapshot, ScreenerConfig, TradeBias
 
 
@@ -187,6 +191,58 @@ def test_regime_filter_unknown_signal_does_not_block_longs():
     watchlist = agent.build_watchlist([_long_eligible_snapshot()], market_in_uptrend=None)
 
     assert any(p.bias == TradeBias.LONG for p in watchlist)
+
+
+def test_rsi_78_accepted_with_default_bounds():
+    # RSI 78 falls within the validated 45-85 default band (widened from the
+    # old hardcoded 45-70 via backtest/run_backtest.py --sweep -- see
+    # CLAUDE.md "Shipped"): genuine momentum in a trend-following system,
+    # not "about to reverse."
+    screener = ScreenerConfig(min_atr_percent=4.0, max_atr_percent=5.0)
+    agent = HeadAgent(account_config=AccountConfig(account_balance=10_000.0), screener_config=screener)
+    snapshot = dataclasses.replace(_long_eligible_snapshot(), rsi=78)
+
+    watchlist = agent.build_watchlist([snapshot], macro_context="risk_on")
+
+    assert any(p.bias == TradeBias.LONG for p in watchlist)
+
+
+def test_rsi_90_rejected_with_default_bounds():
+    # RSI 90 falls outside even the widened 45-85 default band.
+    screener = ScreenerConfig(min_atr_percent=4.0, max_atr_percent=5.0)
+    agent = HeadAgent(account_config=AccountConfig(account_balance=10_000.0), screener_config=screener)
+    snapshot = dataclasses.replace(_long_eligible_snapshot(), rsi=90)
+
+    watchlist = agent.build_watchlist([snapshot], macro_context="risk_on")
+
+    assert not any(p.bias == TradeBias.LONG for p in watchlist)
+
+
+def test_rsi_90_accepted_when_upper_bound_raised():
+    screener = ScreenerConfig(min_atr_percent=4.0, max_atr_percent=5.0, rsi_upper_bound=95.0)
+    agent = HeadAgent(account_config=AccountConfig(account_balance=10_000.0), screener_config=screener)
+    snapshot = dataclasses.replace(_long_eligible_snapshot(), rsi=90)
+
+    watchlist = agent.build_watchlist([snapshot], macro_context="risk_on")
+
+    assert any(p.bias == TradeBias.LONG for p in watchlist)
+
+
+def test_narrower_rsi_band_still_rejects_high_rsi():
+    # The opt-in to a tighter (pre-sweep) band must still work for anyone who
+    # wants the old, more conservative behavior.
+    screener = ScreenerConfig(min_atr_percent=4.0, max_atr_percent=5.0, rsi_upper_bound=70.0)
+    agent = HeadAgent(account_config=AccountConfig(account_balance=10_000.0), screener_config=screener)
+    snapshot = dataclasses.replace(_long_eligible_snapshot(), rsi=78)
+
+    watchlist = agent.build_watchlist([snapshot], macro_context="risk_on")
+
+    assert not any(p.bias == TradeBias.LONG for p in watchlist)
+
+
+def test_rsi_lower_bound_must_be_less_than_upper_bound():
+    with pytest.raises(ValueError):
+        ScreenerConfig(rsi_lower_bound=70.0, rsi_upper_bound=45.0)
 
 
 def test_short_plan_stop_matches_atr_formula():

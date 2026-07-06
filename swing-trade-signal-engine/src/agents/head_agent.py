@@ -88,12 +88,34 @@ class ScreenerConfig:
     # though "off" edges it on raw expectancy. Distinct from `macro_context`,
     # which only nudges score and is never a hard gate.
     use_regime_filter: bool = True
+    # RSI band treated as "constructive" (not overbought/oversold) for long
+    # trend-strength scoring — see _has_long_trend_strength. Validated via
+    # backtest/run_backtest.py --sweep rsi_upper_bound=70,75,80,85 over the 13
+    # curated tickers, 2023-2025: 70 (old hardcoded default) gave +0.17R
+    # expectancy/7.91R max drawdown/83 trades; 85 gave +0.22R/6.07R/93 trades —
+    # strictly better on every metric (expectancy, win rate, drawdown, trade
+    # count), unlike the ATR-stop/regime-filter sweeps which were tradeoffs.
+    # "Overbought" isn't "about to reverse" in a real uptrend — see CLAUDE.md
+    # "Shipped".
+    rsi_lower_bound: float = 45.0
+    rsi_upper_bound: float = 85.0
 
     def __post_init__(self) -> None:
         if self.atr_stop_multiplier <= 0:
             raise ValueError("atr_stop_multiplier must be > 0 (a non-positive stop distance divides by zero downstream)")
         if self.fixed_stop_percent <= 0:
             raise ValueError("fixed_stop_percent must be > 0 (a non-positive stop distance divides by zero downstream)")
+        if self.rsi_lower_bound >= self.rsi_upper_bound:
+            raise ValueError("rsi_lower_bound must be < rsi_upper_bound")
+
+
+def regime_blocks_longs(use_regime_filter: bool, market_in_uptrend: Optional[bool]) -> bool:
+    """
+    The single source of truth for whether the regime filter is actually
+    gating new longs right now — shared by build_watchlist (the real gate)
+    and main.py's status display, so the two can never drift apart.
+    """
+    return use_regime_filter and market_in_uptrend is False
 
 
 @dataclass(frozen=True)
@@ -184,13 +206,13 @@ class HeadAgent:
             Ranked trade plans that passed risk and setup filters.
         """
         candidates: List[TradePlan] = []
-        regime_blocks_longs = self.screener_config.use_regime_filter and market_in_uptrend is False
+        blocks_longs = regime_blocks_longs(self.screener_config.use_regime_filter, market_in_uptrend)
 
         for snapshot in snapshots:
             if not self._passes_base_filters(snapshot):
                 continue
 
-            long_plan = None if regime_blocks_longs else self._create_long_plan(snapshot, macro_context)
+            long_plan = None if blocks_longs else self._create_long_plan(snapshot, macro_context)
             short_plan = (
                 self._create_short_plan(snapshot, macro_context)
                 if self.screener_config.allow_short
@@ -319,7 +341,10 @@ class HeadAgent:
             return False
 
         price_above_sma_20 = snapshot.current_price >= snapshot.sma_20
-        rsi_constructive = snapshot.rsi is None or 45 <= snapshot.rsi <= 70
+        rsi_constructive = (
+            snapshot.rsi is None
+            or self.screener_config.rsi_lower_bound <= snapshot.rsi <= self.screener_config.rsi_upper_bound
+        )
         relative_strength_ok = (
             snapshot.relative_strength_vs_spy is None
             or snapshot.relative_strength_vs_spy > 0
