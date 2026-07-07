@@ -47,11 +47,16 @@ from `--live` being present in `slots.yaml`.
 src/
   agents/head_agent.py       equity screener/scorer — build_watchlist(), position sizing
   agents/options_agent.py    CSP -> covered-call wheel plan builder (not live-scheduled)
+  agents/options_filters.py      shared liquidity/earnings/delta-selection helpers (OptionsAgent + DirectionalOptionsAgent)
+  agents/directional_options_agent.py   long calls/puts off the swing signal — advisory only, never places an order
   data/robinhood_mcp_client.py   MCP client — snapshots, buying power, execute_trade/execute_option_trade
   data/market_data_client.py     dry-run (no-broker) equity data via yfinance
   data/options_data_client.py    dry-run options chain data via yfinance (no greeks -> Black-Scholes approx)
   data/calendar_client.py    earnings (Finnhub, yfinance fallback) + macro events (FRED)
   data/ticker_discovery.py   fresh, non-persisted daily candidate tickers, additive to curated lists
+  data/market_regime.py      shared SPY-uptrend check (main.py + discover_and_evaluate.py)
+  discover_and_evaluate.py   discovery + dual (swing + directional-options) evaluation — advisory only, no orders ever
+  reports/generate_discovery_report.py   discover_and_evaluate.py's report writer (discovery_eval_<date>.md/.csv)
   execution/order_gateway.py     THE dry-run/live chokepoint — TradingMode, OrderGateway
   scheduler/dispatch.py      entrypoint launchd calls: kill-switch + market-calendar checks, then spawns
   scheduler/process_runner.py    subprocess spawn/collect, per-strategy timeout, singleton PID locks
@@ -69,11 +74,12 @@ src/
   morning_scalp_daemon.py    long-running daemon variant of etf_scalper — not scheduled
 ```
 
-Currently scheduled (see `scheduler/slots.yaml`): equity swing scan (`main.py`)
-and `synthetic_wheel.py`. Options wheel, ETF scalper, the scalp daemon, and
-`backtest/` exist but are deliberately not wired into any slot — `backtest/`
-is an on-demand CLI tool by design (historical, not a live trigger), the
-others are disabled on small-account risk grounds.
+Currently scheduled (see `scheduler/slots.yaml`): equity swing scan (`main.py`),
+`synthetic_wheel.py`, and `discover_and_evaluate.py` (once daily, `market_close`
+— advisory only, writes a report, never places an order). Options wheel, ETF
+scalper, the scalp daemon, and `backtest/` exist but are deliberately not wired
+into any slot — `backtest/` is an on-demand CLI tool by design (historical, not
+a live trigger), the others are disabled on small-account risk grounds.
 
 ## Backtesting
 
@@ -128,7 +134,7 @@ regardless of `TRADING_MODE`.
 
 ```
 cd swing-trade-signal-engine
-python3 -m pytest tests/ -q          # 84 tests, should all pass
+python3 -m pytest tests/ -q          # 105 tests, should all pass
 ```
 
 Tests live in `tests/`, fixtures in `tests/fixtures/`. `test_dispatch_preconditions.py`
@@ -158,8 +164,9 @@ keys, its own schema distinct from VS Code's Python extension settings).
   was chosen as the balance point, not the single best-looking number.
 - **Real market-regime filter** — was priority 3. `ScreenerConfig.use_regime_filter`
   (default `True`) hard-gates new longs via `is_market_in_uptrend`
-  (`indicators/calculations.py`: SPY close > SMA50 > SMA200), computed in
-  `main.py`'s `_check_market_regime()` for live/dry-run and per-day (cached,
+  (`indicators/calculations.py`: SPY close > SMA50 > SMA200), computed via
+  `data/market_regime.py`'s `check_market_regime()` for live/dry-run (shared by
+  `main.py` and `discover_and_evaluate.py`) and per-day (cached,
   shared across tickers) in `backtest/engine.py`. Distinct from and additive
   to `macro_context`, which still only nudges score. Validated via
   `backtest/run_backtest.py --sweep use_regime_filter=True,False`: off gave
@@ -179,6 +186,38 @@ keys, its own schema distinct from VS Code's Python extension settings).
   trades — unlike the ATR-stop and regime-filter sweeps, this was a clean win
   across every metric (expectancy, win rate, drawdown, trade count), not a
   tradeoff.
+- **Discovery + directional-options evaluation (advisory only)** — was backlog
+  item 2 below ("researched, not started"); now implemented, but **unlike every
+  entry above, NOT sweep-validated** — see "Known backlog" for why (no
+  historical options chain data exists to backtest against). `discover_and_evaluate.py`
+  (scheduled once daily, `market_close`) reuses `TickerDiscoveryClient.discover()`
+  (via the new shared `data/ticker_discovery.py`'s `discover_extra_tickers()`,
+  also used by `main.py`) and `HeadAgent.build_watchlist()` unchanged, then
+  builds a long call/put plan (`agents/directional_options_agent.py`'s
+  `DirectionalOptionsAgent`, LONG bias → call, SHORT bias → put) sized by
+  premium cost (not collateral) against its own budget —
+  `DirectionalOptionsConfig.max_risk_percent` (default `0.30`), deliberately
+  independent of `AccountConfig.max_risk_percent` (equity's `2%`), since a
+  long option's max loss is capped by construction and 2% of a ~$300 account
+  ($6) is smaller than almost any real contract's 100-share-multiplier cost —
+  every pick would otherwise be skipped. When the best contract's premium
+  still exceeds the budget, the plan is returned anyway with `contracts=0` (a
+  "would have picked this" hypothetical, distinct from no plan at all) instead
+  of being silently dropped, so the report stays informative even before the
+  account can afford a full contract. `ScreenerConfig.allow_short` is
+  overridden to `True` for this evaluation only (a long put isn't a short
+  sale, so the cash-account restriction doesn't apply) — the real
+  equity-facing config is untouched. `target_call_delta`/`target_put_delta`
+  default to `0.40` and `max_risk_percent` defaults to `0.30`
+  (`DirectionalOptionsConfig` in `config.py`) as **explicit, deliberately
+  chosen but NOT validated guesses** — revisit once there's a dry-run track
+  record to look at. **Contains no
+  `OrderGateway`/`RobinhoodMCPClient` import at all** (enforced by
+  `tests/test_discover_and_evaluate.py::test_module_never_imports_order_placement_machinery`,
+  which parses the module's AST and fails if either is ever imported) — it
+  only writes `output/discovery_eval_<date>.md/.csv`. Wiring in actual order
+  placement is a deliberate, separate future step, not something to add
+  casually to this file.
 
 ## Known backlog (deferred, do not start without the user revisiting)
 
@@ -196,45 +235,33 @@ toggle so it's never silently re-hardcoded:
    the historical `backtest/` walk-forward loop — ship as a live-only feature,
    verify with mocked-`CalendarClient` unit tests (mirror
    `test_options_agent.py`'s earnings-blackout tests).
-2. **Directional long options (buy calls/puts off the swing signal) —
-   researched, not started.** The wheel (`OptionsAgent`/`options_wheel.py`) is
-   the only options code that exists: single-leg `sell_to_open` CSP/CC,
-   delta-only approximation (Black-Scholes, no gamma/theta/vega, no IV rank),
-   needs collateral this account size doesn't have. `HeadAgent.build_watchlist()`'s
-   LONG/SHORT swing signal (already backtested/validated) is never wired into
-   any options code today — `main.py` (equity) and `options_wheel.py` (options)
-   are fully disjoint pipelines.
-   - **The idea**: use the swing signal's directional bias as the entry
-     trigger for a long call (LONG bias) or long put (SHORT bias) instead of
-     buying/shorting shares. Still single-leg (`buy_to_open`), which
-     `OrderGateway.place_option_order`/`RobinhoodMCPClient.execute_option_trade`
-     already support in shape — only the wheel's `sell_to_open` is ever
-     produced today. New work needed: (a) glue from `TradePlan` →
-     `OptionsDataClient.get_chain()` → strike/expiration selection, (b)
-     premium-based position sizing (contracts × premium ≤ max_dollar_risk —
-     simpler than equity sizing since max loss is capped by construction, no
-     stop-slippage risk), (c) a delta-target decision for buying (cheaper/
-     farther-OTM ~0.30-0.40 delta = more leverage/lower win rate, vs. pricier/
-     closer-to-ITM ~0.60-0.70 delta = "stock replacement"/higher win rate —
-     needs sweep-testing, not a guess).
-   - **The hard limitation**: no real historical-options backtest is
-     possible — yfinance only exposes today's live chain, never historical
-     ones. The only honest fallback is a *synthetic* backtest: replay
-     historical underlying prices (already fetched by `backtest/data_loader.py`)
-     and reprice a hypothetical option day-by-day via Black-Scholes (extending
-     the existing `approximate_delta` math in `options_data_client.py` to
-     full option pricing), using a fixed IV assumption or realized volatility
-     as an IV proxy since historical IV isn't available either. Directionally
-     useful but explicitly less trustworthy than the equity backtest.
-   - **Explicit non-existent pieces** (confirmed via full-file reads, so a
-     future session doesn't have to re-check): no multi-leg/spread support
-     anywhere (Robinhood's `legs` field is structurally a list but every call
-     site here populates exactly one); no IV rank/percentile; no
-     gamma/theta/vega; no live Robinhood-native chain usage (`options_wheel.py`
-     sources strikes from yfinance even in `--live` mode); no automatic
-     CSP/CC phase selection; zero test coverage for
-     `options_data_client.py`/`options_wheel.py` CLI/`robinhood_mcp_client.py`'s
-     option methods/`OrderGateway.place_option_order`.
+2. **Directional long options — execution.** The evaluation/plan-building side
+   is done, see "Shipped" above (`discover_and_evaluate.py`,
+   `DirectionalOptionsAgent`) — it's advisory only today, no order ever placed.
+   What's still deliberately deferred: (a) wiring an actual `buy_to_open` order
+   through `OrderGateway.place_option_order`/`RobinhoodMCPClient.execute_option_trade`
+   (both already support the shape; only the wheel's `sell_to_open` is ever
+   produced today) — do this only after watching `discover_and_evaluate.py`'s
+   picks for a while and trusting them, per the user's explicit instruction;
+   (b) the delta-target sweep this needed but couldn't get from a real
+   historical backtest (see the *synthetic* backtest idea below) — the current
+   `0.40` default is a guess, not validated; (c) no live Robinhood-native chain
+   usage anywhere (`options_wheel.py` and the new directional agent both source
+   strikes from yfinance even in principle-live mode); (d) no multi-leg/spread
+   support anywhere (Robinhood's `legs` field is structurally a list but every
+   call site here populates exactly one); no IV rank/percentile; no
+   gamma/theta/vega; no automatic CSP/CC phase selection.
+   - **The synthetic-backtest idea, still not built**: no real historical-options
+     backtest is possible — yfinance only exposes today's live chain, never
+     historical ones. The only honest fallback is a *synthetic* backtest:
+     replay historical underlying prices (already fetched by
+     `backtest/data_loader.py`) and reprice a hypothetical option day-by-day
+     via Black-Scholes (extending the existing `approximate_delta` math in
+     `options_data_client.py` to full option pricing), using a fixed IV
+     assumption or realized volatility as an IV proxy since historical IV
+     isn't available either. Directionally useful but explicitly less
+     trustworthy than the equity backtest — would be the way to actually
+     validate the `0.40` delta guess above instead of leaving it as one.
 - Paper trading loop to tune the algorithm before scaling position sizes
 - An actual LLM-reasoning decision layer (parked — not committed to)
 

@@ -27,6 +27,7 @@ import yfinance as yf
 from yfinance.screener.query import EquityQuery
 
 if TYPE_CHECKING:
+    from config import DiscoveryConfig
     from data.calendar_client import CalendarClient
 
 _TICKER_PATTERN = re.compile(r"^[A-Z]{1,5}$")  # plain US equity symbols only — excludes
@@ -145,3 +146,39 @@ class TickerDiscoveryClient:
                     return discovered
 
         return discovered
+
+
+def discover_extra_tickers(
+    base_tickers: List[str],
+    discovery_config: "DiscoveryConfig",
+    finnhub_api_key: str = "",
+    calendar_client: Optional["CalendarClient"] = None,
+) -> List[str]:
+    """
+    Fresh, ephemeral candidate tickers for today only, logged to stdout.
+
+    Shared by main.py's --discover flag and discover_and_evaluate.py so the
+    discovery-client construction/logging isn't duplicated between them.
+    Accepts an existing calendar_client so callers that need it for something
+    else afterward (e.g. an earnings-blackout filter) can reuse the same
+    instance instead of constructing a second one.
+    """
+    if calendar_client is None:
+        from data.calendar_client import CalendarClient
+
+        calendar_client = CalendarClient(finnhub_api_key=finnhub_api_key)
+
+    discovery_client = TickerDiscoveryClient(
+        calendar_client=calendar_client,
+        min_price=discovery_config.min_price,
+        max_price=discovery_config.max_price,
+        min_volume=discovery_config.min_volume,
+    )
+    discovered = discovery_client.discover(
+        exclude=set(base_tickers), max_total=discovery_config.max_tickers
+    )
+    if discovered:
+        print(f"[discover] Found {len(discovered)} additional candidate(s) today: {discovered}")
+    else:
+        print("[discover] No new candidates found today.")
+    return discovered

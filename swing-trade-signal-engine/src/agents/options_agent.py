@@ -9,7 +9,6 @@ execution.order_gateway.OrderGateway's job).
 
 from __future__ import annotations
 
-import datetime
 import os
 import sys
 from dataclasses import dataclass
@@ -24,6 +23,7 @@ try:
 except ImportError:
     CalendarClient = None  # type: ignore
 
+from agents.options_filters import filter_earnings, filter_liquidity, select_closest_to_delta
 from data.options_data_client import OptionContractSnapshot
 
 
@@ -40,7 +40,7 @@ class OptionsTradePlan:
     limit_price: float
     approx_delta: float
     days_to_expiration: int
-    premium_collected_estimate: float
+    premium_estimate: float
     max_risk_note: str
     reason: str
     invalidation: str
@@ -88,12 +88,16 @@ class OptionsAgent:
                 continue
 
             puts = [c for c in contracts if c.option_type == "put"]
-            puts = self._filter_liquidity(puts)
-            puts = self._filter_earnings(ticker, puts)
+            puts = filter_liquidity(puts, self.options_config.min_open_interest, self.options_config.max_bid_ask_spread_percent)
+            puts = filter_earnings(
+                ticker, puts,
+                self.calendar_client if self.block_through_earnings else None,
+                self.options_config.max_dte, self.options_config.earnings_blackout_days,
+            )
             if not puts:
                 continue
 
-            best = self._select_closest_to_delta(puts, self.options_config.target_put_delta)
+            best = select_closest_to_delta(puts, self.options_config.target_put_delta)
             num_contracts = self._size_csp(best, remaining_budget)
             if num_contracts <= 0:
                 continue
@@ -108,7 +112,7 @@ class OptionsAgent:
                 limit_price=best.mid_price,
                 approx_delta=best.approx_delta,
                 days_to_expiration=best.days_to_expiration,
-                premium_collected_estimate=round(num_contracts * 100 * best.mid_price, 2),
+                premium_estimate=round(num_contracts * 100 * best.mid_price, 2),
                 max_risk_note=f"Cash-secured: requires ${best.strike * 100 * num_contracts:,.2f} collateral",
                 reason=(
                     f"Sell {num_contracts}x {ticker} {best.expiration} ${best.strike} put "
@@ -150,12 +154,16 @@ class OptionsAgent:
 
             calls = [c for c in chains.get(ticker, []) if c.option_type == "call"]
             calls = [c for c in calls if c.strike >= cost_basis]
-            calls = self._filter_liquidity(calls)
-            calls = self._filter_earnings(ticker, calls)
+            calls = filter_liquidity(calls, self.options_config.min_open_interest, self.options_config.max_bid_ask_spread_percent)
+            calls = filter_earnings(
+                ticker, calls,
+                self.calendar_client if self.block_through_earnings else None,
+                self.options_config.max_dte, self.options_config.earnings_blackout_days,
+            )
             if not calls:
                 continue
 
-            best = self._select_closest_to_delta(calls, self.options_config.target_call_delta)
+            best = select_closest_to_delta(calls, self.options_config.target_call_delta)
 
             plan = OptionsTradePlan(
                 ticker=ticker,
@@ -167,7 +175,7 @@ class OptionsAgent:
                 limit_price=best.mid_price,
                 approx_delta=best.approx_delta,
                 days_to_expiration=best.days_to_expiration,
-                premium_collected_estimate=round(contracts_available * 100 * best.mid_price, 2),
+                premium_estimate=round(contracts_available * 100 * best.mid_price, 2),
                 max_risk_note=f"Covered: requires {contracts_available * 100} shares held (cost basis ${cost_basis:.2f})",
                 reason=(
                     f"Sell {contracts_available}x {ticker} {best.expiration} ${best.strike} call "
@@ -180,52 +188,6 @@ class OptionsAgent:
             open_count += 1
 
         return plans
-
-    def _filter_liquidity(self, contracts: List[OptionContractSnapshot]) -> List[OptionContractSnapshot]:
-        return [
-            c for c in contracts
-            if c.open_interest >= self.options_config.min_open_interest
-            and c.bid_ask_spread_percent <= self.options_config.max_bid_ask_spread_percent
-        ]
-
-    def _filter_earnings(
-        self, ticker: str, contracts: List[OptionContractSnapshot]
-    ) -> List[OptionContractSnapshot]:
-        if not self.block_through_earnings or self.calendar_client is None or not contracts:
-            return contracts
-
-        horizon_days = self.options_config.max_dte + self.options_config.earnings_blackout_days + 5
-        earnings_date = self.calendar_client.ticker_next_earnings_date(ticker, within_days=horizon_days)
-        if earnings_date is None:
-            return contracts
-
-        blackout_start = earnings_date - datetime.timedelta(days=self.options_config.earnings_blackout_days)
-        filtered = []
-        for c in contracts:
-            expiration_date = datetime.date.fromisoformat(c.expiration)
-            if expiration_date >= blackout_start:
-                continue  # contract's expiration crosses (or is too close to) the earnings date
-            filtered.append(c)
-
-        if len(filtered) < len(contracts):
-            print(
-                f"[OptionsAgent] {ticker}: filtered {len(contracts) - len(filtered)} contract(s) "
-                f"crossing earnings on {earnings_date.isoformat()} (blackout starts {blackout_start.isoformat()})."
-            )
-        return filtered
-
-    def _select_closest_to_delta(
-        self, contracts: List[OptionContractSnapshot], target_delta: float
-    ) -> OptionContractSnapshot:
-        """Closest |delta| to target; ties broken by highest open interest, then narrowest spread."""
-        return sorted(
-            contracts,
-            key=lambda c: (
-                round(abs(c.approx_delta - target_delta), 2),
-                -c.open_interest,
-                c.bid_ask_spread_percent,
-            ),
-        )[0]
 
     def _size_csp(self, contract: OptionContractSnapshot, remaining_budget: float) -> int:
         if contract.strike <= 0:

@@ -80,5 +80,15 @@ power_hour:
     args: ["--tickers", "F,SOFI,AAL,CCL,T,VZ,PYPL,LYFT,RIVN,KGC,DKNG,SIRI,NIO", "--macro", "risk_off", "--live", "--discover"]
     timeout_seconds: 400
 
-# No strategies yet — reserved for an end-of-day position/report summary script.
-market_close: []
+# Discovery + dual evaluation (swing + directional options) — advisory only,
+# writes a report (output/discovery_eval_<date>.md/.csv), never places an
+# order (no OrderGateway/RobinhoodMCPClient import at all, so TRADING_MODE is
+# irrelevant to this strategy). Once-a-day here rather than 3x/day like the
+# swing scanner since it fetches a full options chain per ticker, a heavier
+# operation than a quote fetch. See CLAUDE.md "Known backlog" for why options
+# execution itself stays out of scope for now.
+market_close:
+  - name: discover_and_evaluate
+    module: discover_and_evaluate
+    args: ["--tickers", "F,SOFI,AAL,CCL,T,VZ,PYPL,LYFT,RIVN,KGC,DKNG,SIRI,NIO"]
+    timeout_seconds: 600

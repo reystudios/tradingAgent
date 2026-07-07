@@ -79,7 +79,7 @@ async def run_dry(tickers: list[str], phase: str) -> None:
         print(f"\n  {'='*60}")
         print(f"  {p.ticker}  |  {p.option_type.upper()} {p.action}  |  Strike: ${p.strike}  Exp: {p.expiration}")
         print(f"  {p.contracts} contract(s)  |  Limit: ${p.limit_price:.2f}  |  ~delta: {p.approx_delta}  |  {p.days_to_expiration} DTE")
-        print(f"  Est. premium: ${p.premium_collected_estimate:.2f}  |  {p.max_risk_note}")
+        print(f"  Est. premium: ${p.premium_estimate:.2f}  |  {p.max_risk_note}")
         print(f"  {p.reason}")
 
     print("\nDone. Review plans above before placing any trades (--live).")

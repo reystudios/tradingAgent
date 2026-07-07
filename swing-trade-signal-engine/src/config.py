@@ -102,6 +102,61 @@ def load_options_config() -> OptionsConfig:
 
 
 @dataclass(frozen=True)
+class DirectionalOptionsConfig:
+    """
+    Long call/put (buy_to_open) strike/expiry selection and risk settings —
+    the discovery-driven directional-options evaluation, distinct from the
+    OptionsConfig wheel (which sells premium and needs collateral this
+    account doesn't have). Advisory only today: DirectionalOptionsAgent never
+    places an order, see discover_and_evaluate.py.
+
+    target_call_delta/target_put_delta default to 0.40 (more ATM-ish than the
+    wheel's 0.30 selling target) as an initial, NOT sweep-validated guess —
+    unlike every other tunable in this repo, there's no historical options
+    chain data to backtest against, so this is pending observation from a
+    dry-run track record rather than a validated default.
+
+    max_risk_percent is deliberately its OWN field, not AccountConfig's
+    equity max_risk_percent (2%) -- a long option's max loss is the premium
+    paid, capped by construction (no stop-slippage risk the way equity has),
+    so a bigger share of the account can reasonably go into one defined-risk
+    bet than into an equity position with an uncertain worst case. At a
+    small account (~$300), 2% ($6) is smaller than almost any real contract's
+    100-share-multiplier cost, so every pick would be skipped; 30% gives
+    real headroom to actually size a position during this initial
+    data-gathering period. Like the deltas above, this is a starting point
+    the user chose to avoid "always skipped," not a validated number --
+    revisit once there's a track record.
+    """
+
+    min_dte: int = 21
+    max_dte: int = 35
+    target_call_delta: float = 0.40
+    target_put_delta: float = 0.40
+    max_contracts_per_position: int = 1
+    max_risk_percent: float = 0.30
+    min_open_interest: int = 100
+    max_bid_ask_spread_percent: float = 15.0
+    earnings_blackout_days: int = 3
+    block_through_earnings: bool = True
+
+
+def load_directional_options_config() -> DirectionalOptionsConfig:
+    return DirectionalOptionsConfig(
+        min_dte=int(os.getenv("DIRECTIONAL_OPTIONS_MIN_DTE", "21")),
+        max_dte=int(os.getenv("DIRECTIONAL_OPTIONS_MAX_DTE", "35")),
+        target_call_delta=float(os.getenv("DIRECTIONAL_OPTIONS_TARGET_CALL_DELTA", "0.40")),
+        target_put_delta=float(os.getenv("DIRECTIONAL_OPTIONS_TARGET_PUT_DELTA", "0.40")),
+        max_contracts_per_position=int(os.getenv("DIRECTIONAL_OPTIONS_MAX_CONTRACTS", "1")),
+        max_risk_percent=float(os.getenv("DIRECTIONAL_OPTIONS_MAX_RISK_PERCENT", "0.30")),
+        min_open_interest=int(os.getenv("DIRECTIONAL_OPTIONS_MIN_OPEN_INTEREST", "100")),
+        max_bid_ask_spread_percent=float(os.getenv("DIRECTIONAL_OPTIONS_MAX_SPREAD_PERCENT", "15.0")),
+        earnings_blackout_days=int(os.getenv("DIRECTIONAL_OPTIONS_EARNINGS_BLACKOUT_DAYS", "3")),
+        block_through_earnings=os.getenv("DIRECTIONAL_OPTIONS_BLOCK_THROUGH_EARNINGS", "true").lower() == "true",
+    )
+
+
+@dataclass(frozen=True)
 class DiscoveryConfig:
     """Fresh-each-run ticker discovery bounds — see data/ticker_discovery.py."""
 

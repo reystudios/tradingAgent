@@ -25,28 +25,8 @@ from config import (
     load_discovery_config,
     load_screener_config,
 )
+from data.market_regime import check_market_regime
 from reports.generate_watchlist import save_watchlist
-
-
-def _check_market_regime() -> bool | None:
-    """
-    Whether SPY itself is in an uptrend right now — see
-    indicators.calculations.is_market_in_uptrend. Returns None (unknown, never
-    blocks anything) if the SPY fetch itself fails, so a transient network/API
-    hiccup on this one independent check can't take down the whole scan.
-    """
-    import yfinance as yf
-
-    from indicators.calculations import is_market_in_uptrend
-
-    try:
-        spy_df = yf.Ticker("SPY").history(period="1y")
-        if spy_df.empty:
-            return None
-        return is_market_in_uptrend(spy_df)
-    except Exception as e:
-        print(f"[regime] Could not fetch SPY for market-regime check: {e}")
-        return None
 
 
 def _format_regime_status(market_in_uptrend: bool | None, use_regime_filter: bool) -> str:
@@ -75,25 +55,9 @@ def _format_regime_status(market_in_uptrend: bool | None, use_regime_filter: boo
 
 def _discover_extra_tickers(base_tickers: list[str]) -> list[str]:
     """Fresh, ephemeral candidate tickers for today only — see data/ticker_discovery.py."""
-    from data.calendar_client import CalendarClient
-    from data.ticker_discovery import TickerDiscoveryClient
+    from data.ticker_discovery import discover_extra_tickers
 
-    discovery_config = load_discovery_config()
-    calendar_client = CalendarClient(finnhub_api_key=FINNHUB_API_KEY)
-    discovery_client = TickerDiscoveryClient(
-        calendar_client=calendar_client,
-        min_price=discovery_config.min_price,
-        max_price=discovery_config.max_price,
-        min_volume=discovery_config.min_volume,
-    )
-    discovered = discovery_client.discover(
-        exclude=set(base_tickers), max_total=discovery_config.max_tickers
-    )
-    if discovered:
-        print(f"[discover] Found {len(discovered)} additional candidate(s) today: {discovered}")
-    else:
-        print("[discover] No new candidates found today.")
-    return discovered
+    return discover_extra_tickers(base_tickers, load_discovery_config(), FINNHUB_API_KEY)
 
 
 async def run_dry(tickers: list[str], macro_context: str, force_shares: int | None) -> None:
@@ -118,7 +82,7 @@ async def run_dry(tickers: list[str], macro_context: str, force_shares: int | No
     for s in snapshots:
         print(f"  {s.ticker:6s}  price=${s.current_price:.2f}  ATR%={s.atr_percent:.2f}  avgVol={s.average_volume:,}")
 
-    market_in_uptrend = _check_market_regime()
+    market_in_uptrend = check_market_regime()
     print(_format_regime_status(market_in_uptrend, screener.use_regime_filter))
 
     print("\n[2/3] Screening and scoring setups...")
@@ -205,7 +169,7 @@ async def run_live(tickers: list[str], macro_context: str, force_shares: int | N
         for s in snapshots:
             print(f"  {s.ticker:6s}  price=${s.current_price:.2f}  ATR%={s.atr_percent:.2f}  avgVol={s.average_volume:,}")
 
-        market_in_uptrend = _check_market_regime()
+        market_in_uptrend = check_market_regime()
         print(_format_regime_status(market_in_uptrend, screener.use_regime_filter))
 
         print("\n[3/4] Screening and scoring setups...")
