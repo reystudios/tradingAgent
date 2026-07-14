@@ -3,8 +3,13 @@
 # disable it without touching the launchd plists.
 #
 # TRADING_MODE (env var, default dry_run) is the single authority on whether any
-# real order is ever placed — see execution/order_gateway.py. It is forwarded
-# into every spawned subprocess's environment by scheduler/process_runner.py.
+# real order is ever placed under ACCOUNT_MODE=real — see execution/order_gateway.py.
+# ACCOUNT_MODE (env var, "real" or "paper") is orthogonal: under "paper", main.py
+# and synthetic_wheel.py both trade a persisted simulated portfolio instead of the
+# real account, sharing one paper cash pool between them — see config.py and
+# CLAUDE.md's mode matrix. Both are forwarded into every spawned subprocess's
+# environment by scheduler/process_runner.py (each subprocess also loads its own
+# .env directly via config.py, so this happens automatically either way).
 #
 # Note: main.py only opens a live Robinhood MCP connection (for quotes) if you
 # add "--live" to its args below; without it, it runs fully offline via yfinance
@@ -48,14 +53,32 @@ mid_morning:
     args: ["--tickers", "F,SOFI,AAL,CCL,T,VZ,PYPL,LYFT,RIVN,KGC,DKNG,SIRI,NIO", "--macro", "risk_off", "--live", "--discover"]
     timeout_seconds: 400
 
-midday:
-  - name: synthetic_equity_wheel
-    module: synthetic_wheel
-    # No --max-allocation: computed dynamically each run as 20% of live buying
-    # power (see MAX_POSITION_PERCENT in .env), so it scales automatically as
-    # the account grows instead of needing a manually-tuned fixed dollar value.
-    args: ["--tickers", "AAL,F,SOFI,CCL,T,VZ,PYPL,LYFT,RIVN,KGC,DKNG,SIRI,NIO"]
-    timeout_seconds: 400
+# Disabled 2026-07-13: a code review found that synthetic_wheel.py's paper
+# mode and main.py's paper mode share ONE simulated portfolio with a fully
+# overlapping ticker universe, and neither has any concept of which strategy
+# opened a given position -- the wheel unconditionally applies its own flat-%
+# stop-loss/profit-target rules to every held ticker, including ones the
+# swing engine opened and is tracking with its own ATR-based stop/target
+# (execution/position_state.py). Whichever strategy's scheduled slot runs
+# next silently re-exits the position under its own unrelated logic, and the
+# other side's tracked state gets wiped as generic "state drift" with no
+# indication anything went wrong. Re-enabling requires giving positions an
+# owner/strategy tag so the two can safely coexist -- not done yet, so this
+# stays off in the meantime (main.py's swing scan is unaffected and keeps
+# running on its own 3x/day schedule below). Kept as an explicit empty list
+# (not removed entirely) -- dispatch.py's get_slot() raises KeyError on a
+# slot name missing from the registry altogether, and the midday launchd
+# plist still fires every day expecting this key to exist (mirrors
+# pre_market's own "no strategies yet" empty-list convention above).
+midday: []
+# midday:
+#   - name: synthetic_equity_wheel
+#     module: synthetic_wheel
+#     # No --max-allocation: computed dynamically each run as 20% of live buying
+#     # power (see MAX_POSITION_PERCENT in .env), so it scales automatically as
+#     # the account grows instead of needing a manually-tuned fixed dollar value.
+#     args: ["--tickers", "AAL,F,SOFI,CCL,T,VZ,PYPL,LYFT,RIVN,KGC,DKNG,SIRI,NIO"]
+#     timeout_seconds: 400
 
 # Disabled: options wheel needs several thousand dollars of collateral per
 # contract on even the cheapest liquid names — not viable at this account

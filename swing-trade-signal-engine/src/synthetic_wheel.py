@@ -20,9 +20,215 @@ from typing import Dict, List, Optional
 # Add path so imports work relative to src
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from agents.head_agent import TradePlan, TradeBias
-from config import load_account_config, ROBINHOOD_MCP_URL
+from config import (
+    PAPER_PORTFOLIO_PATH,
+    PAPER_STARTING_BALANCE,
+    PAPER_WHEEL_ORDERS_PATH,
+    ROBINHOOD_MCP_URL,
+    AccountMode,
+    get_account_mode,
+    load_account_config,
+)
 from data.robinhood_mcp_client import RobinhoodMCPClient
 from execution.order_gateway import OrderGateway, TradingMode
+
+
+async def run_wheel_strategy_paper(
+    tickers: List[str],
+    profit_target_percent: float,
+    entry_discount_percent: float,
+    stop_loss_percent: Optional[float],
+    trend_filter: bool,
+    max_allocation: Optional[float],
+) -> None:
+    """
+    Paper-mode equivalent of run_wheel_strategy(). Shares the SAME simulated
+    portfolio as main.py's run_paper() (one imaginary account, exactly like
+    the real account is shared by every strategy) -- a position opened by the
+    swing scanner shows up as held here too, and vice versa.
+
+    PaperOrderGateway fills are immediate, so a real GTC resting order has no
+    direct equivalent -- execution/paper_pending_orders.py substitutes a
+    poll-based simulation: record a target price, then each run check whether
+    the market has crossed it yet and fill immediately if so (see that
+    module's docstring). Unlike the real version, there's no "quantity
+    mismatch, cancel and replace" handling needed for the call phase: paper
+    share counts only ever change through this same script's own two phases,
+    so a pending sell order can never silently drift out of sync with the
+    position it targets.
+    """
+    from execution.paper_order_gateway import PaperOrderGateway
+    from execution.paper_pending_orders import load_pending_orders, record_pending_order, remove_pending_order
+    from execution.paper_portfolio import load_portfolio
+
+    print("=" * 80)
+    print("SYNTHETIC EQUITY WHEEL STRATEGY  [PAPER — simulated portfolio, real quotes]")
+    print(f"Target Tickers: {tickers}")
+    print(f"Profit Target: {profit_target_percent}%")
+    print(f"Entry Discount: {entry_discount_percent}%")
+    print(f"Stop Loss: {stop_loss_percent}%" if stop_loss_percent is not None else "Stop Loss: Disabled")
+    print(f"Trend Filter Safety Gate: {'Enabled' if trend_filter else 'Disabled'}")
+    print("=" * 80)
+
+    portfolio = load_portfolio(PAPER_PORTFOLIO_PATH, PAPER_STARTING_BALANCE)
+    gateway = PaperOrderGateway(portfolio, PAPER_PORTFOLIO_PATH)
+    pending = load_pending_orders(PAPER_WHEEL_ORDERS_PATH)
+    print(f"\nPaper cash : ${portfolio.cash:.2f}")
+
+    async with RobinhoodMCPClient(server_url=ROBINHOOD_MCP_URL) as client:
+        held_tickers = set(portfolio.positions.keys())
+        quote_tickers = sorted(set(tickers) | held_tickers | set(pending.keys()))
+        if not quote_tickers:
+            print("\nNo tickers to quote.")
+            return
+
+        print(f"\n[1/5] Fetching quotes for {len(quote_tickers)} tickers...")
+        snapshots = await client.get_snapshots(quote_tickers)
+        snapshot_by_ticker = {s.ticker: s for s in snapshots}
+
+        print("\n[2/5] Evaluating stop-loss triggers...")
+        if stop_loss_percent is not None:
+            for ticker, pos in list(portfolio.positions.items()):
+                snap = snapshot_by_ticker.get(ticker)
+                if snap is None:
+                    print(f" -> {ticker}: no quote available, stop-loss check skipped.")
+                    continue
+                stop_loss_price = round(pos.avg_cost * (1 - stop_loss_percent / 100), 2)
+                print(f" -> {ticker}: Current=${snap.current_price:.2f}  AvgCost=${pos.avg_cost:.2f}  Stop=${stop_loss_price:.2f}")
+                if snap.current_price <= stop_loss_price:
+                    print(f"CRITICAL: {ticker} breached stop-loss ${stop_loss_price:.2f} -- exiting all {pos.shares} shares.")
+                    remove_pending_order(ticker, path=PAPER_WHEEL_ORDERS_PATH)
+                    exit_plan = TradePlan(
+                        ticker=ticker, bias=TradeBias.SHORT, entry_trigger=snap.current_price, stop_loss=0.0,
+                        target_1=0.0, target_2=None, shares=pos.shares, max_dollar_risk=0.0, risk_per_share=0.0,
+                        reward_to_risk_target_1=0.0, setup_score=100.0,
+                        reason=f"Paper stop-loss exit for {ticker} at ${snap.current_price:.2f} (avg cost ${pos.avg_cost:.2f}).",
+                        invalidation="",
+                    )
+                    result = await gateway.place_equity_order(exit_plan)
+                    if result.get("status") == "paper_filled":
+                        print("    SUCCESS: stop-loss exit filled.")
+                    else:
+                        print(f"    REJECTED: {result.get('reason')}")
+
+        print("\n[3/5] Checking resting sell (call-phase) orders...")
+        for ticker, order in list(pending.items()):
+            if order.side != "sell":
+                continue
+            if ticker not in portfolio.positions:
+                print(f" -> {ticker}: pending sell but no longer held (state drift) -- clearing.")
+                remove_pending_order(ticker, path=PAPER_WHEEL_ORDERS_PATH)
+                continue
+            snap = snapshot_by_ticker.get(ticker)
+            if snap is None:
+                continue
+            if snap.current_price >= order.target_price:
+                print(f" -> {ticker}: target ${order.target_price:.2f} reached at ${snap.current_price:.2f} -- selling.")
+                sell_plan = TradePlan(
+                    ticker=ticker, bias=TradeBias.SHORT, entry_trigger=order.target_price, stop_loss=0.0,
+                    target_1=0.0, target_2=None, shares=order.shares, max_dollar_risk=0.0, risk_per_share=0.0,
+                    reward_to_risk_target_1=0.0, setup_score=100.0, reason=order.reason, invalidation="",
+                )
+                result = await gateway.place_equity_order(sell_plan)
+                if result.get("status") == "paper_filled":
+                    remove_pending_order(ticker, path=PAPER_WHEEL_ORDERS_PATH)
+                    print("    SUCCESS: target sell filled.")
+                else:
+                    print(f"    REJECTED: {result.get('reason')}")
+            else:
+                print(f" -> {ticker}: target ${order.target_price:.2f} not yet reached (current ${snap.current_price:.2f}).")
+
+        print("\n[4/5] Checking resting buy (put-phase) orders...")
+        pending = load_pending_orders(PAPER_WHEEL_ORDERS_PATH)  # refresh -- call phase above may have changed it
+        for ticker, order in list(pending.items()):
+            if order.side != "buy":
+                continue
+            if ticker in portfolio.positions:
+                remove_pending_order(ticker, path=PAPER_WHEEL_ORDERS_PATH)  # already filled somehow -- stale
+                continue
+            snap = snapshot_by_ticker.get(ticker)
+            if snap is None:
+                continue
+            if snap.current_price <= order.target_price:
+                print(f" -> {ticker}: discount ${order.target_price:.2f} reached at ${snap.current_price:.2f} -- buying.")
+                buy_plan = TradePlan(
+                    ticker=ticker, bias=TradeBias.LONG, entry_trigger=order.target_price, stop_loss=0.0,
+                    target_1=0.0, target_2=None, shares=order.shares, max_dollar_risk=0.0, risk_per_share=0.0,
+                    reward_to_risk_target_1=0.0, setup_score=100.0, reason=order.reason, invalidation="",
+                )
+                result = await gateway.place_equity_order(buy_plan)
+                if result.get("status") == "paper_filled":
+                    remove_pending_order(ticker, path=PAPER_WHEEL_ORDERS_PATH)
+                    print("    SUCCESS: discount buy filled.")
+                else:
+                    print(f"    REJECTED: {result.get('reason')}")
+            else:
+                print(f" -> {ticker}: discount ${order.target_price:.2f} not yet reached (current ${snap.current_price:.2f}).")
+
+        print("\n[5/5] Placing new resting call/put orders...")
+        held_tickers = set(portfolio.positions.keys())  # refresh after fills above
+        pending = load_pending_orders(PAPER_WHEEL_ORDERS_PATH)  # refresh after fills above
+
+        for ticker, pos in portfolio.positions.items():
+            if ticker in pending:
+                continue
+            target_price = round(pos.avg_cost * (1 + profit_target_percent / 100), 2)
+            if target_price <= pos.avg_cost:
+                target_price = round(pos.avg_cost + 0.01, 2)
+            record_pending_order(
+                ticker, "sell", target_price, pos.shares,
+                reason=f"Paper covered-call phase for {ticker} at {profit_target_percent}% profit target.",
+                path=PAPER_WHEEL_ORDERS_PATH,
+            )
+            print(f" -> {ticker}: recorded target sell at ${target_price:.2f} for {pos.shares} shares.")
+
+        max_alloc = max_allocation
+        if max_alloc is None:
+            max_position_percent = load_account_config().max_position_percent
+            max_alloc = portfolio.cash * max_position_percent
+            print(f"Computed max allocation per ticker: ${max_alloc:.2f} ({max_position_percent*100:.0f}% of ${portfolio.cash:.2f} paper cash)")
+
+        # Local running total, decremented below as each new pending buy is
+        # recorded -- mirrors run_wheel_strategy()'s `buying_power -=` so
+        # multiple eligible tickers in one run don't each get sized against
+        # the same undiminished cash (these are resting orders, not
+        # immediate fills, but sizing them realistically avoids recording
+        # buys that will just get silently rejected at fill time).
+        remaining_cash = portfolio.cash
+
+        for ticker in tickers:
+            if ticker in held_tickers or ticker in pending:
+                continue
+            snap = snapshot_by_ticker.get(ticker)
+            if snap is None:
+                continue
+
+            if trend_filter:
+                sma_20, rsi, rel_strength = snap.sma_20, snap.rsi, snap.relative_strength_vs_spy
+                if sma_20 is not None and snap.current_price < sma_20:
+                    print(f" -> {ticker}: [SKIP] downtrend (price below 20-day SMA).")
+                    continue
+                if rsi is not None and rsi < 40:
+                    print(f" -> {ticker}: [SKIP] weak momentum (RSI {rsi:.1f} < 40).")
+                    continue
+                if rel_strength is not None and rel_strength < -2.0:
+                    print(f" -> {ticker}: [SKIP] underperforming SPY (RS {rel_strength:+.2f}%).")
+                    continue
+
+            buy_price = round(snap.current_price * (1 - entry_discount_percent / 100), 2)
+            allocation = min(remaining_cash, max_alloc)
+            shares = int(allocation // buy_price)
+            if shares <= 0:
+                print(f" -> {ticker}: allocation ${allocation:.2f} insufficient at ${buy_price:.2f}/share.")
+                continue
+
+            record_pending_order(
+                ticker, "buy", buy_price, shares,
+                reason=f"Paper cash-secured-put phase for {ticker} at {entry_discount_percent}% discount.",
+                path=PAPER_WHEEL_ORDERS_PATH,
+            )
+            print(f" -> {ticker}: recorded discount buy at ${buy_price:.2f} for {shares} shares.")
+            remaining_cash -= shares * buy_price
 
 
 async def run_wheel_strategy(
@@ -453,15 +659,25 @@ def main() -> None:
     trend_filter = not args.no_trend_filter
 
     try:
-        asyncio.run(run_wheel_strategy(
-            tickers=ticker_list,
-            profit_target_percent=args.profit_target,
-            entry_discount_percent=args.entry_discount,
-            stop_loss_percent=stop_loss,
-            trend_filter=trend_filter,
-            max_allocation=args.max_allocation,
-            dry_run=args.dry_run
-        ))
+        if get_account_mode() is AccountMode.PAPER:
+            asyncio.run(run_wheel_strategy_paper(
+                tickers=ticker_list,
+                profit_target_percent=args.profit_target,
+                entry_discount_percent=args.entry_discount,
+                stop_loss_percent=stop_loss,
+                trend_filter=trend_filter,
+                max_allocation=args.max_allocation,
+            ))
+        else:
+            asyncio.run(run_wheel_strategy(
+                tickers=ticker_list,
+                profit_target_percent=args.profit_target,
+                entry_discount_percent=args.entry_discount,
+                stop_loss_percent=stop_loss,
+                trend_filter=trend_filter,
+                max_allocation=args.max_allocation,
+                dry_run=args.dry_run
+            ))
     except KeyboardInterrupt:
         print("\nWheel engine execution interrupted by user.")
     except Exception as e:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import sys
 from dataclasses import dataclass
+from enum import Enum
 
 from dotenv import load_dotenv
 
@@ -45,10 +46,69 @@ ROBINHOOD_MCP_URL: str = os.getenv("ROBINHOOD_MCP_URL", "https://agent.robinhood
 # execution.order_gateway.OrderGateway, which reads this value.
 TRADING_MODE: str = os.getenv("TRADING_MODE", "dry_run")
 
+
+class AccountMode(str, Enum):
+    """
+    Orthogonal to TradingMode: TRADING_MODE only matters when ACCOUNT_MODE is
+    REAL. Under ACCOUNT_MODE=PAPER every fill mutates a persisted simulated
+    portfolio regardless of TRADING_MODE -- there is no "paper + dry_run =
+    don't touch the ledger" fourth mode.
+    """
+
+    REAL = "real"
+    PAPER = "paper"
+
+
+def get_account_mode() -> AccountMode:
+    """Reads ACCOUNT_MODE from the environment, defaulting to real. Fails closed."""
+    raw = os.getenv("ACCOUNT_MODE", "real").strip().lower()
+    try:
+        return AccountMode(raw)
+    except ValueError:
+        raise ValueError(
+            f"Invalid ACCOUNT_MODE={raw!r}. Must be 'real' or 'paper'. "
+            "Refusing to guess — fix the environment variable."
+        )
+
+
+# Paper trading mode: a persisted simulated portfolio, decoupled from the real
+# Robinhood account balance. See execution/paper_portfolio.py.
+PAPER_STARTING_BALANCE: float = float(os.getenv("PAPER_STARTING_BALANCE", "500"))
+# A relative override (e.g. the .env default "output/paper_portfolio.json") is
+# resolved against REPO_ROOT, not cwd -- every scheduled job and main.py's
+# documented CLI usage both run with cwd=src/, so a bare relative path would
+# otherwise silently land in src/output/ instead of the repo's real output/.
+PAPER_PORTFOLIO_PATH: str = os.path.join(
+    REPO_ROOT, os.getenv("PAPER_PORTFOLIO_PATH", os.path.join("output", "paper_portfolio.json"))
+)
+# Tracked open positions for main.py's paper-mode automated exit management
+# (execution/position_state.py) -- kept separate from the real-mode
+# positions_state.json (not shared) so real and paper tracked positions can
+# never cross-contaminate if both modes are ever exercised on the same
+# machine (e.g. a manual --live real-mode check while ACCOUNT_MODE=paper is
+# the scheduled default).
+PAPER_POSITIONS_STATE_PATH: str = os.path.join(
+    REPO_ROOT, os.getenv("PAPER_POSITIONS_STATE_PATH", os.path.join("output", "paper_positions_state.json"))
+)
+# synthetic_wheel.py's paper-mode simulation of a resting GTC limit order --
+# see execution/paper_pending_orders.py. The wheel's own stop-loss/profit
+# target is recomputed fresh each run from PaperPortfolio's avg_cost (mirrors
+# the real wheel's use of Robinhood's average_buy_price) so, unlike the swing
+# engine, no separate stop/target tracking file is needed here -- only the
+# "is there a resting order and has price reached it yet" state.
+PAPER_WHEEL_ORDERS_PATH: str = os.path.join(
+    REPO_ROOT, os.getenv("PAPER_WHEEL_ORDERS_PATH", os.path.join("output", "paper_wheel_orders.json"))
+)
+
 # Emergency stop: if this file exists, scheduler.dispatch skips every spawn without
 # even evaluating the registry. `touch` it to halt everything; delete it to resume.
-KILL_SWITCH_PATH: str = os.getenv(
-    "KILL_SWITCH_PATH", os.path.join(REPO_ROOT, "output", "KILL_SWITCH")
+# A relative override (e.g. the .env default "output/KILL_SWITCH") is resolved
+# against REPO_ROOT, not cwd -- every scheduled job (launchd's WorkingDirectory,
+# process_runner.py's subprocess cwd) runs with cwd=src/, so a bare relative
+# path would silently check src/output/KILL_SWITCH instead of the repo's real
+# output/ dir where a human would actually touch the file.
+KILL_SWITCH_PATH: str = os.path.join(
+    REPO_ROOT, os.getenv("KILL_SWITCH_PATH", os.path.join("output", "KILL_SWITCH"))
 )
 
 # --- Economic/earnings calendar ---
