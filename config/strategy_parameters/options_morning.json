@@ -1,0 +1,14 @@
+{
+  "strategy_id": "options_morning",
+  "version": "1.0.0",
+  "allocation_fraction": 0.05,
+  "max_allocation_usd": 200.00,
+  "min_dte": 0,
+  "max_dte": 1,
+  "tp_percent": 0.30,
+  "sl_percent": 0.20,
+  "max_trades": 3,
+  "min_premium": 0.10,
+  "max_premium": 3.00,
+  "max_active_positions": 1
+}

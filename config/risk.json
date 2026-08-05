@@ -1,0 +1,14 @@
+{
+  "max_planned_risk_per_trade_pct": 0.14,
+  "max_allowed_risk_per_trade_pct": 0.14,
+  "max_position_notional_usd": 500.00,
+  "max_position_notional_pct": 0.90,
+  "max_total_open_risk_pct": 0.20,
+  "max_total_notional_pct": 0.90,
+  "max_day_trades_rolling5": 999,
+  "daily_loss_halt_pct": 0.08,
+  "weekly_loss_halt_pct": 0.15,
+  "max_data_staleness_sec": 10,
+  "max_option_spread_pct": 0.15,
+  "absolute_option_spread_ceiling_pct": 0.25
+}

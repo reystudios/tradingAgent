@@ -1,0 +1,10 @@
+{
+  "strategy_id": "morning_scalp",
+  "version": "1.0.0",
+  "allocation_fraction": 0.10,
+  "max_allocation_usd": 400.00,
+  "tp_percent": 0.008,
+  "sl_percent": 0.005,
+  "max_trades": 3,
+  "max_active_positions": 3
+}

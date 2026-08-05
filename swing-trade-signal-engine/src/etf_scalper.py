@@ -17,7 +17,7 @@ import json
 import os
 import sys
 import uuid
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 import pytz
@@ -77,6 +77,33 @@ def calculate_daily_vwap(df: pd.DataFrame) -> Optional[float]:
     
     val = vwap_series.iloc[-1]
     return float(val) if not np.isnan(val) else None
+
+
+def calculate_bollinger_bands(
+    df: pd.DataFrame, period: int = 20, num_std_dev: float = 2.0
+) -> Tuple[Optional[float], Optional[float], Optional[float]]:
+    """
+    Calculate Bollinger Bands on the close price.
+    Returns (upper_band, middle_band, lower_band).
+    """
+    if len(df) < period:
+        return None, None, None
+        
+    close_series = df["Close"]
+    middle_band = close_series.rolling(window=period).mean()
+    std_dev = close_series.rolling(window=period).std()
+    
+    upper_band = middle_band + num_std_dev * std_dev
+    lower_band = middle_band - num_std_dev * std_dev
+    
+    m_val = middle_band.iloc[-1]
+    u_val = upper_band.iloc[-1]
+    l_val = lower_band.iloc[-1]
+    
+    if np.isnan(m_val) or np.isnan(u_val) or np.isnan(l_val):
+        return None, None, None
+        
+    return float(u_val), float(m_val), float(l_val)
 
 
 async def run_scalper(

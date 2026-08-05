@@ -1,0 +1,25 @@
+# Secrets / credentials
+*.env
+.env*
+**/state/fmp.env
+config/api_security.json
+
+# Python
+__pycache__/
+*.pyc
+
+# OS
+.DS_Store
+
+# Local trading state (logs, ledgers, positions) — machine-specific runtime data
+state/*.jsonl
+state/*.json
+state/*.db
+logs/
+
+# Next.js dashboard — dependencies and build output, always regenerable
+trading-dashboard/node_modules/
+trading-dashboard/.next/
+
+# Forensic audit output — real trade history/financials, not code
+audit/

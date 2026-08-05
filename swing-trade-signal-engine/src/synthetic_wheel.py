@@ -30,6 +30,8 @@ async def run_wheel_strategy(
     stop_loss_percent: Optional[float],
     trend_filter: bool,
     max_allocation: float,
+    skip_buys: bool = False,
+    dry_run: bool = True,
 ) -> None:
     print("=" * 80)
     print("STARTING SYNTHETIC EQUITY WHEEL STRATEGY (WHEELBARROW METHOD)")
@@ -188,6 +190,11 @@ async def run_wheel_strategy(
                     invalidation=""
                 )
                 
+                if dry_run:
+                    print(f"  [DRY RUN] Would exit {total_shares} shares of {symbol} at ${exit_price:.2f} (Stop-Loss)")
+                    active_positions.pop(symbol, None)
+                    continue
+
                 try:
                     exec_res = await client.execute_trade(plan)
                     if exec_res.get("status") == "success":
@@ -258,6 +265,10 @@ async def run_wheel_strategy(
                 invalidation=""
             )
             
+            if dry_run:
+                print(f"  [DRY RUN] Would place target sell limit order for {shares} shares of {symbol} at ${target_price:.2f}")
+                continue
+
             try:
                 exec_res = await client.execute_trade(plan)
                 if exec_res.get("status") == "success":
@@ -269,6 +280,10 @@ async def run_wheel_strategy(
 
         # 5. Process Put Phase (Limit Buy at a Discount)
         print("\n[Step 4] Processing PUT Phase (Discount Buy Orders)...")
+        if skip_buys:
+            print(" -> skip_buys=True. Skipping PUT phase (buy order placement).")
+            return
+            
         # Find tickers we don't currently own or have active buy orders for
         eligible_buy_tickers = []
         for t in tickers:
@@ -343,6 +358,11 @@ async def run_wheel_strategy(
                 invalidation=""
             )
             
+            if dry_run:
+                print(f"  [DRY RUN] Would place buy limit order for {shares} shares of {symbol} at ${buy_price:.2f}")
+                buying_power -= (shares * buy_price)
+                continue
+
             try:
                 exec_res = await client.execute_trade(plan)
                 if exec_res.get("status") == "success":
